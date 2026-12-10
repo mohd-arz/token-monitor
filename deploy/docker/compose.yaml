@@ -1,0 +1,25 @@
+# Token Monitor org hub. From the repository root:
+#   cp deploy/docker/.env.example deploy/docker/.env   # then edit the two secrets
+#   docker compose -f deploy/docker/compose.yaml up -d --build
+# Dashboard: http://<this-machine>:17321/admin
+services:
+  org-hub:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: token-monitor-org-hub
+    restart: unless-stopped
+    init: true
+    env_file:
+      - .env
+    environment:
+      # The container always listens on 17321; change HUB_PORT in .env to
+      # publish it on a different host port.
+      TOKEN_MONITOR_PORT: "17321"
+    ports:
+      - "${HUB_PORT:-17321}:17321"
+    volumes:
+      - org-hub-data:/data
+
+volumes:
+  org-hub-data:

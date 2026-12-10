@@ -7,6 +7,9 @@
   "scripts": {
     "start": "npm run ensure:tokscale && electron .",
     "hub": "node src/hub/server.js",
+    "org:hub": "node src/org/server.js",
+    "org:build-installer:win": "node installers/build-windows.js",
+    "org:build-installer:mac": "node installers/build-macos.js",
     "agent": "npm run ensure:tokscale && node src/agent/agent.js",
     "agent:once": "npm run ensure:tokscale && node src/agent/agent.js --once",
     "widget": "npm run ensure:tokscale && electron .",

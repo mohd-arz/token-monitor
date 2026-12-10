@@ -10,6 +10,15 @@ const ORG_PROVIDER_CLIENTS = /** @type {Record<string, string[]>} */ ({
 });
 
 /**
+ * Providers whose device usage is the whole account's usage, not the PC's own:
+ * Cursor's comes from cursor.com, so every PC on a login reports all of it
+ * (D19). Their tokens are credited per conversation instead.
+ */
+const ACCOUNT_WIDE_PROVIDERS = new Set(['cursor']);
+
+/**
+ * @typedef {(deviceId: string) => Set<string> | null} ConversationLookup
+ *   the Cursor conversations a PC holds locally; null when it has not reported
  * @typedef {{ kind?: string, label?: string, usedPercent?: number, resetsAt?: string | null }} LimitWindow
  * @typedef {{ usedPercent: number, resetsAt: string | null }} WindowReading
  */
@@ -58,8 +67,7 @@ function timeOf(value) {
  * @param {any} device @param {string} provider @param {number} now
  */
 function deviceProviderTokens(device, provider, now) {
-  const endsAt = timeOf(device?.periodWindows?.today?.endsAt);
-  if (endsAt && endsAt <= now) return 0;
+  if (dayEnded(device, now)) return 0;
   // Stored hub records keep periods under `periods`; raw ingest payloads (and
   // tests built from the wire example) carry them at the top level.
   const today = device?.periods?.today ?? device?.today;
@@ -70,6 +78,50 @@ function deviceProviderTokens(device, provider, now) {
     if (typeof value === 'number' && Number.isFinite(value) && value > 0) total += value;
   }
   return total;
+}
+
+/** @param {any} device @param {number} now */
+function dayEnded(device, now) {
+  const endsAt = timeOf(device?.periodWindows?.today?.endsAt);
+  return Boolean(endsAt && endsAt <= now);
+}
+
+/**
+ * Today's tokens of the Cursor conversations this PC holds locally. Ids in
+ * `claimed` are skipped and the counted ones added to it, so a conversation is
+ * credited once per account even if two PCs list it. Reads only session keys
+ * and token totals, never titles (D5).
+ * @param {any} device @param {Set<string>} localIds @param {Set<string>} [claimed]
+ */
+function localConversationTokens(device, localIds, claimed = new Set()) {
+  const sessions = (device?.periods?.today ?? device?.today)?.sessions;
+  if (!sessions || typeof sessions !== 'object') return 0;
+  let total = 0;
+  for (const [key, session] of Object.entries(sessions)) {
+    if (!key.startsWith('cursor:')) continue;
+    const id = key.slice('cursor:'.length);
+    if (!localIds.has(id) || claimed.has(id)) continue;
+    const tokens = session?.totalTokens;
+    if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens <= 0) continue;
+    claimed.add(id);
+    total += tokens;
+  }
+  return total;
+}
+
+/**
+ * Tokens a device used itself for one provider today. For account-wide
+ * providers that is its own conversations, or null when the PC has not said
+ * which conversations are its own.
+ * @param {any} device @param {string} provider @param {number} now
+ * @param {ConversationLookup} conversations @param {Set<string>} [claimed]
+ * @returns {number | null}
+ */
+function deviceOwnTokens(device, provider, now, conversations, claimed) {
+  if (!ACCOUNT_WIDE_PROVIDERS.has(provider)) return deviceProviderTokens(device, provider, now);
+  const localIds = conversations(String(device?.deviceId || ''));
+  if (!localIds) return null;
+  return dayEnded(device, now) ? 0 : localConversationTokens(device, localIds, claimed);
 }
 
 /**
@@ -93,13 +145,13 @@ function resolveDeviceOwner(deviceId, doc) {
 /**
  * Builds the live overview (docs/org/CONTRACTS.md "Overview shape") from hub
  * device records and the org document. Pure: no I/O, no clock reads.
- * This is the only org code that reads the upstream wire shape, and it never
- * reads sessions, projects or titles (D5).
+ * It reads session keys and token totals for Cursor attribution (D19), never
+ * projects or titles (D5).
  * @param {any[]} devices records from hub.getDevices()
  * @param {import('./store').OrgDocument} doc
- * @param {{ now: number, staleAfterMs: number }} options
+ * @param {{ now: number, staleAfterMs: number, cursorConversations?: ConversationLookup }} options
  */
-function buildOverview(devices, doc, { now, staleAfterMs }) {
+function buildOverview(devices, doc, { now, staleAfterMs, cursorConversations = () => null }) {
   /** @type {Map<string, any>} */
   const accounts = new Map();
   const unassignedDevices = [];
@@ -111,7 +163,12 @@ function buildOverview(devices, doc, { now, staleAfterMs }) {
   function accountEntry(id, provider, accountKey) {
     let entry = accounts.get(id);
     if (!entry) {
-      entry = { id, provider, accountKey, readings: [], people: new Map(), devices: new Set(), todayTokens: 0 };
+      entry = {
+        id, provider, accountKey, readings: [], people: new Map(), devices: new Set(), todayTokens: 0,
+        // Account-wide providers: the largest total any PC reported, the
+        // conversations already credited, and PCs that have not said which are theirs.
+        reportedTokens: 0, claimed: new Set(), unreported: new Set()
+      };
       accounts.set(id, entry);
     }
     return entry;
@@ -150,9 +207,14 @@ function buildOverview(devices, doc, { now, staleAfterMs }) {
 
     let deviceTokens = 0;
     for (const [provider, { id }] of current) {
-      const tokens = deviceProviderTokens(device, provider, now);
-      deviceTokens += tokens;
       const entry = accounts.get(id);
+      const own = deviceOwnTokens(device, provider, now, cursorConversations, entry.claimed);
+      if (ACCOUNT_WIDE_PROVIDERS.has(provider)) {
+        entry.reportedTokens = Math.max(entry.reportedTokens, deviceProviderTokens(device, provider, now));
+        if (own === null) entry.unreported.add(deviceId);
+      }
+      const tokens = own ?? 0;
+      deviceTokens += tokens;
       entry.todayTokens += tokens;
       const personKey = owner.personId || `device:${deviceId}`;
       const person = entry.people.get(personKey) || {
@@ -160,6 +222,8 @@ function buildOverview(devices, doc, { now, staleAfterMs }) {
       };
       person.deviceIds.push(deviceId);
       person.todayTokens += tokens;
+      // Their own share is unknown, not zero: it sits in the unmatched row.
+      if (own === null) person.unreported = true;
       if ((seenPerProvider.get(provider) || 0) > 1) person.ambiguous = true;
       entry.people.set(personKey, person);
     }
@@ -182,8 +246,18 @@ function buildOverview(devices, doc, { now, staleAfterMs }) {
     entry.readings.sort((/** @type {any} */ a, /** @type {any} */ b) => b.rowTime - a.rowTime);
     const newest = entry.readings[0]?.row;
     const roster = meta?.roster || [];
+    if (ACCOUNT_WIDE_PROVIDERS.has(entry.provider)) {
+      // Usage no PC claims: conversations on a PC without an updated agent,
+      // or Cursor used where no agent runs at all.
+      const unmatched = Math.max(0, entry.reportedTokens - entry.todayTokens);
+      if (unmatched > 0) {
+        entry.people.set('unmatched', { personId: null, deviceIds: [], todayTokens: unmatched, ambiguous: false, unmatched: true });
+        entry.todayTokens += unmatched;
+      }
+    }
     const people = [...entry.people.values()].sort((a, b) => b.todayTokens - a.todayTokens);
     const users = new Set(people.filter((p) => p.personId && p.todayTokens > 0).map((p) => p.personId));
+    const unknown = new Set(people.filter((p) => p.personId && p.unreported).map((p) => p.personId));
     const email = newest && typeof newest.accountEmail === 'string' ? newest.accountEmail : '';
     const planLabel = newest ? String(newest.planLabel || newest.accountLabel || '') : '';
     const label = meta?.label || '';
@@ -208,10 +282,11 @@ function buildOverview(devices, doc, { now, staleAfterMs }) {
       } : null,
       todayTokens: entry.todayTokens,
       people,
+      unreportedDeviceIds: [...entry.unreported].sort(),
       devices: [...entry.devices].sort(),
       rosterMismatch: {
         unlistedUsers: [...users].filter((id) => !roster.includes(id)).sort(),
-        idleRostered: roster.filter((id) => !users.has(id))
+        idleRostered: roster.filter((id) => !users.has(id) && !unknown.has(id))
       }
     };
   });
@@ -234,4 +309,7 @@ function buildOverview(devices, doc, { now, staleAfterMs }) {
   };
 }
 
-module.exports = { ORG_PROVIDER_CLIENTS, buildOverview, primaryWindow, resolveDeviceOwner, sessionWindow };
+module.exports = {
+  ACCOUNT_WIDE_PROVIDERS, ORG_PROVIDER_CLIENTS, buildOverview, deviceOwnTokens, deviceProviderTokens, localConversationTokens,
+  primaryWindow, resolveDeviceOwner, sessionWindow
+};

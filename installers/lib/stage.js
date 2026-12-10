@@ -29,6 +29,7 @@ const APP_PATHS = [
   'src/agent',
   'src/shared',
   'src/org/agentDefaults.js',
+  'src/org/cursorLocal.js',
   'src/org/store.js'
 ];
 

@@ -40,7 +40,7 @@ async function startAdmin(t, { transport, devices = [] } = {}) {
   const logger = quietLogger();
   const credentialsFile = path.join(dir, 'org-credentials.json');
   const ext = createOrgExtension({
-    getDevices: () => devices, staleAfterMs: STALE_AFTER_MS, adminPassword: PASSWORD,
+    getDevices: () => devices, staleAfterMs: STALE_AFTER_MS, deviceSecret: 'device-secret', adminPassword: PASSWORD,
     orgDataFile: path.join(dir, 'org.json'), orgCredentialsFile: credentialsFile,
     centralTransport: transport, now: () => clock.now, logger
   });

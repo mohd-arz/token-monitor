@@ -22,6 +22,7 @@ const path = require('node:path');
 
 const { createOrgHub } = require('../src/org/server');
 const { CLAUDE_A, CLAUDE_B, CURSOR_A, claudeRow, cursorRow, device } = require('../tests/org/fixtures');
+const { CURSOR_CONVERSATIONS_PATH } = require('../src/org/cursorLocal');
 
 const CLAUDE_C = 'sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd';
 const HOUR = 3600_000;
@@ -68,7 +69,7 @@ const ACCOUNTS = [
 // deviceId → { account keys it reports, tokens today per client, minutes since last post }
 const DEVICES = [
   { id: 'arun@ARUN-PC', platform: 'win32-x64', accounts: [CLAUDE_A], tokens: { claude: 6_400_000 } },
-  { id: 'bala@BALA-MBP', platform: 'darwin-arm64', accounts: [CLAUDE_A, CURSOR_A], tokens: { claude: 3_100_000, cursor: 900_000 } },
+  { id: 'bala@BALA-MBP', platform: 'darwin-arm64', accounts: [CLAUDE_A, CURSOR_A], tokens: { claude: 3_100_000 }, cursorChats: { 'bala-chat-1': 500_000, 'bala-chat-2': 400_000 } },
   { id: 'deepa@DEEPA-PC', platform: 'win32-x64', accounts: [CLAUDE_A], tokens: { claude: 2_200_000 } },
   { id: 'gita@GITA-PC', platform: 'win32-x64', accounts: [CLAUDE_A], tokens: { claude: 1_800_000 } },
   { id: 'farhan@FARHAN-MBP', platform: 'darwin-arm64', accounts: [CLAUDE_A], tokens: { claude: 1_100_000 } },
@@ -78,9 +79,15 @@ const DEVICES = [
   { id: 'ishaan@ISHAAN-PC', platform: 'win32-x64', accounts: [CLAUDE_C], tokens: { claude: 2_900_000 } },
   { id: 'jaya@JAYA-MBP', platform: 'darwin-arm64', accounts: [CLAUDE_C], tokens: { claude: 2_300_000 } },
   { id: 'chitra@CHITRA-PC', platform: 'win32-x64', accounts: [CLAUDE_C], tokens: { claude: 0 } },
-  { id: 'kavya@KAVYA-PC', platform: 'win32-x64', accounts: [CURSOR_A], tokens: { cursor: 1_600_000 } },
-  { id: 'leo@LEO-MBP', platform: 'darwin-arm64', accounts: [CURSOR_A], tokens: { cursor: 1_200_000 } }
+  { id: 'kavya@KAVYA-PC', platform: 'win32-x64', accounts: [CURSOR_A], tokens: {}, cursorChats: { 'kavya-chat-1': 1_600_000 } },
+  // Leo's PC runs an agent from before D19: it never says which chats are its own.
+  { id: 'leo@LEO-MBP', platform: 'darwin-arm64', accounts: [CURSOR_A], tokens: {}, cursorChats: { 'leo-chat-1': 1_200_000 }, reportsCursorChats: false }
 ];
+
+// Cursor usage comes from cursor.com for the whole login, so every PC on the
+// shared Cursor account reports every chat; each PC holds only its own (D19).
+const CURSOR_CHATS = Object.assign({}, ...DEVICES.map((spec) => spec.cursorChats || {}));
+const CURSOR_TOTAL = Object.values(CURSOR_CHATS).reduce((sum, n) => sum + n, 0);
 
 function limitRow(account, updatedAt) {
   if (account.provider === 'cursor') {
@@ -101,8 +108,13 @@ function deviceRecord(spec, now) {
   const record = device({
     deviceId: spec.id,
     updatedAt,
-    tokens: spec.tokens,
-    rows: spec.accounts.map((key) => limitRow(byKey.get(key), updatedAt))
+    tokens: spec.cursorChats ? { ...spec.tokens, cursor: CURSOR_TOTAL } : spec.tokens,
+    rows: spec.accounts.map((key) => limitRow(byKey.get(key), updatedAt)),
+    extraToday: spec.cursorChats ? {
+      sessions: Object.fromEntries(Object.entries(CURSOR_CHATS).map(([id, totalTokens]) => [
+        `cursor:${id}`, { client: 'cursor', sessionId: id, totalTokens }
+      ]))
+    } : {}
   });
   const today = new Date(now);
   const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
@@ -113,6 +125,17 @@ function deviceRecord(spec, now) {
     month: { key: today.toISOString().slice(0, 7), endsAt: new Date(today.getFullYear(), today.getMonth() + 1, 1).toISOString() }
   };
   return record;
+}
+
+/** What src/org/cursorLocal.js sends from a PC that tracks Cursor. */
+async function sendCursorChats(base, spec) {
+  if (!spec.cursorChats || spec.reportsCursorChats === false) return;
+  const response = await fetch(`${base}${CURSOR_CONVERSATIONS_PATH}`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${SECRET}` },
+    body: JSON.stringify({ deviceId: spec.id, conversationIds: Object.keys(spec.cursorChats) })
+  });
+  if (!response.ok) throw new Error(`cursor chats ${spec.id} failed: ${response.status}`);
 }
 
 async function ingest(base, record) {
@@ -246,7 +269,10 @@ async function main() {
     });
   }
 
-  const post = () => Promise.all(DEVICES.map((spec) => ingest(base, deviceRecord(spec, Date.now()))));
+  const post = () => Promise.all(DEVICES.map(async (spec) => {
+    await ingest(base, deviceRecord(spec, Date.now()));
+    await sendCursorChats(base, spec);
+  }));
   await post();
   orgHub.org.tick();
   const timer = setInterval(() => { post().catch((error) => console.error(error.message)); }, 30_000);

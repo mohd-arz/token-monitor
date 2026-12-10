@@ -42,7 +42,7 @@ function createOrgHub({
     ])
   }));
   org = createOrgExtension({
-    getDevices: hub.getDevices, staleAfterMs, adminPassword, orgDataFile, orgCredentialsFile, sessionHours, logger
+    getDevices: hub.getDevices, staleAfterMs, deviceSecret: secret, adminPassword, orgDataFile, orgCredentialsFile, sessionHours, logger
   });
   const extension = org;
 

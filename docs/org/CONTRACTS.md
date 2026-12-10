@@ -80,9 +80,14 @@ Rules:
 - **Primary window** (`primaryWindow(provider, windows)`): Claude → the `kind: 'weekly'` window **without** a `label` (labelled weekly windows are model-scoped promos); Cursor → the window labelled `Included usage`. **Session window**: Claude `kind: 'session'` (the 5-hour window); Cursor has none.
 - **Same account, several devices**: window values come from the most recent `updatedAt` among non-stale rows (the hub already dedupes by `accountKey` the same way).
 - **Stored vs wire shape**: `hub.getDevices()` returns normalized records whose usage lives under `periods.today` / `periods.month` / `periods.allTime` (the ingest payload has them at the top level). Read `device.periods?.today ?? device.today`.
-- **Token attribution**: a device's `today.clients[<client>]` tokens are attributed to the account that device reports for the matching provider. Client → provider map: `ORG_PROVIDER_CLIENTS = { claude: ['claude'], cursor: ['cursor'] }`. If a device reports two accounts of the same provider (switched login), tokens go to the account whose row has the newest `updatedAt` and the person row is flagged `ambiguous: true`.
+- **Token attribution**: a device's `today.clients[<client>]` tokens are attributed to the account that device reports for the matching provider (Cursor differs, see below). Client → provider map: `ORG_PROVIDER_CLIENTS = { claude: ['claude'], cursor: ['cursor'] }`. If a device reports two accounts of the same provider (switched login), tokens go to the account whose row has the newest `updatedAt` and the person row is flagged `ambiguous: true`.
 - **Stale devices**: `now - device.updatedAt > staleAfterMs` → `stale: true`; stale devices still count for today's tokens but not for window values.
-- Never read `sessions`, `projects`, `projectLabel` or titles (D5).
+- **Cursor (D19)**: a device's Cursor usage is the whole account's. The account's `todayTokens` is the largest `today.clients.cursor` among its devices, not their sum. Each device is credited the `totalTokens` of the `today.sessions["cursor:<id>"]` entries whose id it listed through the Cursor conversations route below; a conversation is credited once per account. A device with no list in the last 15 minutes gets nothing, its person row is marked `unreported: true` (and is not counted as idle on the roster), and its id goes into the account's `unreportedDeviceIds`. The rest of the account total is one people row `{ personId: null, deviceIds: [], todayTokens, unmatched: true }`.
+- Read only session keys and `totalTokens` (Cursor attribution); never `projects`, `projectLabel` or titles (D5).
+
+### Cursor conversations route (owner: `src/org/cursorRegistry.js`, agent side `src/org/cursorLocal.js`)
+
+`PUT /org/agent/cursor-conversations` with `Authorization: Bearer <hub secret>` (the ingest secret; agents hold no manager session) and `application/json` body `{ deviceId, conversationIds: string[] }`: at most 2000 ids matching `[A-Za-z0-9._:-]{1,128}`, body at most 256 KiB. `200 {ok, accepted}`; `400` invalid body, `401` wrong or no secret (also when the hub has none), `405` other methods, `413` too large, `415` not JSON. The hub keeps the latest list per device in memory only; the org launcher resends at least every 5 minutes, so a restarted hub relearns within that. The launcher sends the ids of this PC's Cursor conversations updated in the last 7 days, read from the Cursor app's global `state.vscdb` (`composerHeaders` table and the legacy `composer.composerHeaders` key), and only when the agent tracks Cursor.
 
 ## Admin HTTP API (owner: `src/org/routes.js`)
 
@@ -128,6 +133,7 @@ Route handlers return `{ status?, body?, headers? }`; throwing `OrgInputError` m
     "centralSource": { "configured": false },
     "todayTokens": 1234567,
     "people": [{ "personId": "arun", "deviceIds": ["arun@ARUN-PC"], "todayTokens": 900000, "ambiguous": false }],
+    "unreportedDeviceIds": [],
     "devices": ["arun@ARUN-PC"],
     "rosterMismatch": { "unlistedUsers": ["chitra"], "idleRostered": ["bala"] }
   }],
@@ -149,7 +155,8 @@ History is fed by the extension tick (60 s) from the decorated overview and `hub
 **Sampling.** Per account, from `observed.primary` / `observed.session` (so central readings join too once D fills `observed`). A sample is taken when the reading is newer than the last sample and ≥ 5 min have passed (≥ 30 min if both percents and both `resetsAt` are unchanged), or at once when any `resetsAt` changes, appears or disappears. At most 288 samples per account per day; raw samples are kept 8 days, day rollups 120 days.
 
 **Rollup rules** (per account and day):
-- `tokensByDevice`: each device's growth of its cumulative `today` counter for the provider's clients (`ORG_PROVIDER_CLIENTS`), added to the account the device is on now (newest limits row, as in observe). For a device that stays on one account this equals the max per device per day key; a device that switches account mid-day splits its day. An out-of-order record from an older device-day is ignored. Stale devices keep the tokens they already reported.
+- `reportedTokens` (Cursor only, D19): the largest whole-account `today.clients.cursor` any device reported that day; 0 for Claude.
+- `tokensByDevice`: each device's growth of its cumulative `today` counter for the provider's clients (`ORG_PROVIDER_CLIENTS`); for Cursor, of the tokens of its own conversations (as in observe; a device that has not reported its conversations adds nothing), added to the account the device is on now (newest limits row, as in observe). For a device that stays on one account this equals the max per device per day key; a device that switches account mid-day splits its day. An out-of-order record from an older device-day is ignored. Stale devices keep the tokens they already reported.
 - `maxPrimaryPercent`: highest sampled primary %.
 - `primaryConsumed`: percentage points used that day, summed between consecutive samples. A `resetsAt` change (> 1 h apart; jitter is the same window) means the meter restarted at 0, so the new value counts in full; a drop within the same known window counts 0; a drop where either side lacks `resetsAt` counts as a reset. The first sample ever is a baseline.
 - `sessionCapHits`: session `usedPercent ≥ 100`, checked every tick, counted once per 5-hour window (`resetsAt`), on the day it is first seen. Cursor has no session window: `null`.
@@ -170,6 +177,7 @@ History is fed by the extension tick (60 s) from the decorated overview and `hub
     "tokensByPerson": { "arun": 1000 },
     "tokensByDevice": { "arun@ARUN-PC": 1000, "build-box": 300 },
     "unassignedTokens": 300,
+    "unmatchedTokens": 0,
     "maxPrimaryPercent": 71,
     "primaryConsumed": 12.5,
     "sessionCapHits": 1
@@ -182,7 +190,7 @@ History is fed by the extension tick (60 s) from the decorated overview and `hub
 }
 ```
 
-`days` is dense, oldest first, ending today; a day with no data has zero tokens, `maxPrimaryPercent: null`, `primaryConsumed: 0`. `tokens = Σ tokensByPerson + unassignedTokens`. `samples` covers the last 7 days, oldest first; any percent or `resetsAt` may be `null`.
+`days` is dense, oldest first, ending today; a day with no data has zero tokens, `maxPrimaryPercent: null`, `primaryConsumed: 0`. `tokens = Σ tokensByPerson + unassignedTokens`. `unmatchedTokens` (Cursor) is the day's `reportedTokens` not credited to any device; it is included in `unassignedTokens` and `tokens`. `samples` covers the last 7 days, oldest first; any percent or `resetsAt` may be `null`.
 
 ### Overview additions
 
@@ -214,7 +222,7 @@ Each `accounts[]` row gains:
 
 `suggestMoves({ accounts, history, people, options })` is pure. `GET /admin/api/suggestions` calls it with the live overview's `accounts` and `people` and returns `{ generatedAt, moves, notes }`.
 
-- **`accounts`**: overview `accounts[]`. Reads `id`, `provider`, `displayName`, `plan`, `archived`, `observed.primary.{usedPercent,resetsAt}`, `todayTokens`, `people[].{personId,todayTokens}` and, when workstream A adds it, `projection.{projectedUsedAtReset,runOutAt}`. Accounts with no primary reading are skipped with a note.
+- **`accounts`**: overview `accounts[]`. Reads `id`, `provider`, `displayName`, `plan`, `archived`, `observed.primary.{usedPercent,resetsAt}`, `todayTokens`, `people[].{personId,todayTokens,unmatched}` and, when workstream A adds it, `projection.{projectedUsedAtReset,runOutAt}`. Accounts with no primary reading are skipped with a note. Unmatched Cursor usage (`people[].unmatched`, history `unmatchedTokens`) gets its own note asking for the current agent, not the "assign them in People & devices" note.
 - **`history`** (optional): per-account daily rollups, the per-account `days` of `GET /admin/api/history`:
   ```json
   { "claude:sha256:ab12…": { "days": [{ "date": "2026-12-10", "tokens": 1234567, "tokensByPerson": { "arun": 900000 } }] } }

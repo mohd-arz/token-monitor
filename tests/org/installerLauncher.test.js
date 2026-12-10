@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { createRotatingLog } = require('../../installers/shared/launcher');
+const { createRotatingLog, startCursorReporter } = require('../../installers/shared/launcher');
 const { writeTarGz } = require('../../installers/lib/tar');
 
 function tempDir(t) {
@@ -58,4 +58,23 @@ test('the macOS package archive keeps modes and long paths', { skip: !fs.existsS
   assert.equal(listing.status, 0, listing.stderr);
   assert.match(listing.stdout, /-rwxr-xr-x .* Pkg\/Install\.command/);
   assert.match(listing.stdout, new RegExp(`-rwxr-xr-x .* Pkg/payload/app/node_modules/@scope/${'x'.repeat(60)}/bin/tool`));
+});
+
+test('the launcher keeps the agent running when the app has no Cursor reporter', (t) => {
+  const appDir = tempDir(t);
+  const lines = [];
+  assert.equal(startCursorReporter(appDir, (line) => lines.push(line)), null);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /^\[launcher\] Cursor conversation reporter not started: /);
+});
+
+test('the launcher starts no reporter on a PC that does not track Cursor', (t) => {
+  const appDir = tempDir(t);
+  fs.writeFileSync(path.join(appDir, '.env'), 'TOKEN_MONITOR_CLIENTS=claude\nTOKEN_MONITOR_HUB_URL=http://hub\nTOKEN_MONITOR_DEVICE_ID=a@PC\n');
+  fs.mkdirSync(path.join(appDir, 'src', 'org'), { recursive: true });
+  const real = path.join(__dirname, '..', '..', 'src', 'org', 'cursorLocal.js');
+  fs.writeFileSync(path.join(appDir, 'src', 'org', 'cursorLocal.js'), `module.exports = require(${JSON.stringify(real)});\n`);
+  const lines = [];
+  assert.equal(startCursorReporter(appDir, (line) => lines.push(line)), null);
+  assert.deepEqual(lines, []);
 });

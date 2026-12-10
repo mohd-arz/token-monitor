@@ -2,7 +2,7 @@
 'use strict';
 
 const { readJson, writeJsonAtomic } = require('../shared/config');
-const { ORG_PROVIDER_CLIENTS, resolveDeviceOwner } = require('./observe');
+const { ACCOUNT_WIDE_PROVIDERS, ORG_PROVIDER_CLIENTS, localConversationTokens, resolveDeviceOwner } = require('./observe');
 const { percentIncrease, projectPrimary, timeOf, windowChanged } = require('./projection');
 const { ORG_PROVIDERS, OrgInputError, accountIdFor, parseAccountId } = require('./store');
 
@@ -27,6 +27,7 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
  * @typedef {[number, number | null, number | null, number | null, number | null]} Sample
  * @typedef {{
  *   tokensByDevice: Record<string, number>,
+ *   reportedTokens: number,
  *   maxPrimaryPercent: number | null,
  *   primaryConsumed: number,
  *   sessionCapHits: number
@@ -65,7 +66,7 @@ function normalizeSample(raw) {
 
 /** @returns {DayRollup} */
 function emptyDay() {
-  return { tokensByDevice: {}, maxPrimaryPercent: null, primaryConsumed: 0, sessionCapHits: 0 };
+  return { tokensByDevice: {}, reportedTokens: 0, maxPrimaryPercent: null, primaryConsumed: 0, sessionCapHits: 0 };
 }
 
 /** @returns {AccountHistory} */
@@ -102,6 +103,7 @@ function normalizeHistory(raw) {
       }
       entry.days[date] = {
         tokensByDevice,
+        reportedTokens: nonNegative(day.reportedTokens),
         maxPrimaryPercent: finiteOrNull(day.maxPrimaryPercent),
         primaryConsumed: nonNegative(day.primaryConsumed),
         sessionCapHits: Math.floor(nonNegative(day.sessionCapHits))
@@ -147,10 +149,14 @@ function addDays(date, days) {
  * Per org provider, the account a device is on now (its newest limits row,
  * as in observe.js) and that provider's cumulative token counter for the
  * device's current day.
+ * `tokens` is the device's own usage: for account-wide providers (D19) its own
+ * conversations, or null when it has not said which are its own. `reported` is
+ * the whole-account total such a device saw, 0 for other providers.
  * @param {any} device
- * @returns {Array<{ provider: string, accountId: string, dayKey: string, tokens: number }>}
+ * @param {import('./observe').ConversationLookup} conversations
+ * @returns {Array<{ provider: string, accountId: string, dayKey: string, tokens: number | null, reported: number }>}
  */
-function deviceAccountTokens(device) {
+function deviceAccountTokens(device, conversations) {
   const dayKey = device?.periodWindows?.today?.key;
   if (typeof dayKey !== 'string' || !DATE_PATTERN.test(dayKey)) return [];
   const deviceTime = timeOf(device?.updatedAt) || 0;
@@ -165,9 +171,11 @@ function deviceAccountTokens(device) {
   }
   const clients = (device?.periods?.today ?? device?.today)?.clients || {};
   return [...current].map(([provider, { accountId }]) => {
-    let tokens = 0;
-    for (const client of ORG_PROVIDER_CLIENTS[provider] || []) tokens += nonNegative(clients[client]);
-    return { provider, accountId, dayKey, tokens };
+    let clientTokens = 0;
+    for (const client of ORG_PROVIDER_CLIENTS[provider] || []) clientTokens += nonNegative(clients[client]);
+    if (!ACCOUNT_WIDE_PROVIDERS.has(provider)) return { provider, accountId, dayKey, tokens: clientTokens, reported: 0 };
+    const localIds = conversations(String(device?.deviceId || ''));
+    return { provider, accountId, dayKey, tokens: localIds ? localConversationTokens(device, localIds) : null, reported: clientTokens };
   });
 }
 
@@ -272,14 +280,20 @@ function createOrgHistory({ file, timeZone, logger = console }) {
    * of deltas equals the max per device per day key, and a device that
    * switches accounts mid-day splits its day between them correctly.
    * @param {any[]} devices @param {string} cutoff
+   * @param {import('./observe').ConversationLookup} conversations
    */
-  function recordTokens(devices, cutoff) {
+  function recordTokens(devices, cutoff, conversations) {
     let changed = false;
     for (const device of devices) {
       const deviceId = typeof device?.deviceId === 'string' ? device.deviceId : '';
       if (!deviceId) continue;
-      for (const { provider, accountId, dayKey, tokens } of deviceAccountTokens(device)) {
+      for (const { provider, accountId, dayKey, tokens, reported } of deviceAccountTokens(device, conversations)) {
         if (dayKey < cutoff) continue;
+        if (reported > (doc.accounts[accountId]?.days[dayKey]?.reportedTokens || 0)) {
+          dayOf(accountOf(accountId), dayKey).reportedTokens = reported;
+          changed = true;
+        }
+        if (tokens === null) continue;
         const cursor = doc.cursors[deviceId]?.[provider];
         if (cursor && cursor.dayKey > dayKey) continue;
         const sameDay = cursor?.dayKey === dayKey;
@@ -339,16 +353,19 @@ function createOrgHistory({ file, timeZone, logger = console }) {
   /**
    * One extension tick: samples limits, accrues tokens, prunes, and writes the
    * file only when something changed.
-   * @param {{ at: number, devices: any[], accounts: Array<{ id: string, observed: any }> }} input
+   * @param {{
+   *   at: number, devices: any[], accounts: Array<{ id: string, observed: any }>,
+   *   cursorConversations?: import('./observe').ConversationLookup
+   * }} input
    * @returns {boolean} whether anything changed
    */
-  function tick({ at, devices, accounts }) {
+  function tick({ at, devices, accounts, cursorConversations = () => null }) {
     const cutoff = addDays(dates.of(at), -(RETENTION_DAYS - 1));
     let changed = prune(at, cutoff);
     for (const account of accounts) {
       if (parseAccountId(account.id) && recordReading(account.id, account.observed, at)) changed = true;
     }
-    if (recordTokens(devices, cutoff)) changed = true;
+    if (recordTokens(devices, cutoff, cursorConversations)) changed = true;
     if (changed) {
       doc.updatedAt = new Date(at).toISOString();
       dirty = true;
@@ -426,9 +443,14 @@ function createOrgHistory({ file, timeZone, logger = console }) {
         if (personId) tokensByPerson[personId] = (tokensByPerson[personId] || 0) + count;
         else unassignedTokens += count;
       }
+      // Account-wide usage no PC claimed as its own conversations (D19).
+      const unmatchedTokens = Math.max(0, day.reportedTokens - tokens);
+      tokens += unmatchedTokens;
+      unassignedTokens += unmatchedTokens;
       rows.push({
         date,
         tokens,
+        unmatchedTokens,
         tokensByPerson,
         tokensByDevice: { ...day.tokensByDevice },
         unassignedTokens,

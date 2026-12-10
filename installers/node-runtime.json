@@ -1,0 +1,22 @@
+{
+  "note": "Official Node.js runtime bundled into the org agent installers. Hashes are copied from https://nodejs.org/dist/<version>/SHASUMS256.txt. To upgrade, change version and all three sha256 values together, then rebuild both installers. Keep the major on an LTS line that satisfies package.json engines.",
+  "version": "22.24.0",
+  "baseUrl": "https://nodejs.org/dist",
+  "targets": {
+    "win32-x64": {
+      "archive": "node-v22.24.0-win-x64.zip",
+      "binary": "node-v22.24.0-win-x64/node.exe",
+      "sha256": "4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366"
+    },
+    "darwin-arm64": {
+      "archive": "node-v22.24.0-darwin-arm64.tar.gz",
+      "binary": "node-v22.24.0-darwin-arm64/bin/node",
+      "sha256": "3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b"
+    },
+    "darwin-x64": {
+      "archive": "node-v22.24.0-darwin-x64.tar.gz",
+      "binary": "node-v22.24.0-darwin-x64/bin/node",
+      "sha256": "c31d8e8e0312aa534472f9bbc08745cc00df11ec32038a29a52c34a486478741"
+    }
+  }
+}

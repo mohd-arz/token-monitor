@@ -245,12 +245,14 @@ test('GET /admin/api/suggestions serves moves from live device readings', async 
 
   const now = new Date().toISOString();
   const dayEndsAt = new Date(Date.now() + 3_600_000).toISOString();
+  // Halfway through the weekly window, so workstream A's projection doubles the current %.
+  const weeklyResetsAt = new Date(Date.now() + 3.5 * 86_400_000).toISOString();
   const post = (record) => fetch(`${base}/api/ingest`, {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer device-secret' }, body: JSON.stringify(record)
   });
-  assert.equal((await post(device({ deviceId: 'arun@PC-1', updatedAt: now, dayEndsAt, tokens: { claude: 600 }, rows: [claudeRow({ weekly: 100, updatedAt: now })] }))).status, 200);
-  assert.equal((await post(device({ deviceId: 'bala@PC-2', updatedAt: now, dayEndsAt, tokens: { claude: 400 }, rows: [claudeRow({ weekly: 100, updatedAt: now })] }))).status, 200);
-  assert.equal((await post(device({ deviceId: 'chitra@PC-3', updatedAt: now, dayEndsAt, tokens: { claude: 100 }, rows: [claudeRow({ accountKey: CLAUDE_B, weekly: 20, updatedAt: now })] }))).status, 200);
+  assert.equal((await post(device({ deviceId: 'arun@PC-1', updatedAt: now, dayEndsAt, tokens: { claude: 600 }, rows: [claudeRow({ weekly: 55, weeklyResetsAt, updatedAt: now })] }))).status, 200);
+  assert.equal((await post(device({ deviceId: 'bala@PC-2', updatedAt: now, dayEndsAt, tokens: { claude: 400 }, rows: [claudeRow({ weekly: 55, weeklyResetsAt, updatedAt: now })] }))).status, 200);
+  assert.equal((await post(device({ deviceId: 'chitra@PC-3', updatedAt: now, dayEndsAt, tokens: { claude: 100 }, rows: [claudeRow({ accountKey: CLAUDE_B, weekly: 10, weeklyResetsAt, updatedAt: now })] }))).status, 200);
 
   const response = await fetch(`${base}/admin/api/suggestions`, { headers: { cookie } });
   assert.equal(response.status, 200);
@@ -260,6 +262,29 @@ test('GET /admin/api/suggestions serves moves from live device readings', async 
   assert.deepEqual(body.moves.map((m) => [m.personId, m.fromAccountId, m.toAccountId]), [
     ['bala', `claude:${CLAUDE_A}`, `claude:${CLAUDE_B}`]
   ]);
-  assert.deepEqual(body.moves[0].after, { from: 60, to: 60 });
-  assert.ok(body.notes.some((n) => /No usage history yet/.test(n)));
+  assert.deepEqual(body.moves[0].before, { from: 110, to: 20 }, "judged on A's projection at reset, not the current %");
+  assert.deepEqual(body.moves[0].after, { from: 66, to: 64 });
+  assert.ok(body.notes.some((n) => /No history yet/.test(n)), "a fresh hub has history rows but no tokens in them");
+});
+
+test('zero-filled history days count as no history, and today always comes from the live overview', () => {
+  const accounts = [
+    account({ id: 'claude:a', name: 'Max #1', percent: 100, people: { arun: 600, bala: 300, chitra: 100 } }),
+    account({ id: 'claude:b', name: 'Max #2', percent: 30 })
+  ];
+  // The history endpoint returns every requested day, zero-filled, and its row
+  // for today lags the devices by up to a tick.
+  const zeroDays = ['2026-12-08', '2026-12-09', '2026-12-10'].map((date) => ({ date, tokens: 0, tokensByPerson: {} }));
+  const empty = suggest(accounts, { history: { 'claude:a': { days: zeroDays }, 'claude:b': { days: zeroDays } } });
+  assert.deepEqual(empty.moves.map((m) => m.personId), ['chitra']);
+  assert.ok(empty.notes.some((n) => /No history yet for Max #1/.test(n)));
+
+  // Earlier days add to today's live tokens; history's stale row for today is ignored.
+  const withPast = suggest(accounts, { history: { 'claude:a': { days: [
+    { date: '2026-12-09', tokens: 9000, tokensByPerson: { chitra: 9000 } },
+    { date: '2026-12-10', tokens: 1, tokensByPerson: { arun: 1 } }
+  ] } } });
+  assert.equal(withPast.notes.some((n) => /No history yet for Max #1/.test(n)), false);
+  // Chitra is now 9100 of 10000 tokens: the heaviest user, no longer the lightest move.
+  assert.notDeepEqual(withPast.moves.map((m) => m.personId), ['chitra']);
 });

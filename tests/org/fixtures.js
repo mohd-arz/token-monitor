@@ -7,7 +7,7 @@ const CLAUDE_A = 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 const CLAUDE_B = 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 const CURSOR_A = 'sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
 
-function claudeRow({ accountKey = CLAUDE_A, weekly = 40, session = 20, updatedAt, email = 'team@example.com', status = 'ok' } = {}) {
+function claudeRow({ accountKey = CLAUDE_A, weekly = 40, session = 20, updatedAt, email = 'team@example.com', status = 'ok', weeklyResetsAt = '2026-12-14T00:00:00.000Z' } = {}) {
   return {
     provider: 'claude',
     accountKey,
@@ -18,7 +18,7 @@ function claudeRow({ accountKey = CLAUDE_A, weekly = 40, session = 20, updatedAt
     updatedAt,
     windows: [
       { kind: 'session', usedPercent: session, resetsAt: '2026-12-10T15:00:00.000Z' },
-      { kind: 'weekly', usedPercent: weekly, resetsAt: '2026-12-14T00:00:00.000Z' },
+      { kind: 'weekly', usedPercent: weekly, resetsAt: weeklyResetsAt },
       { kind: 'weekly', label: 'Fable', usedPercent: 99, resetsAt: '2026-12-14T00:00:00.000Z' }
     ]
   };

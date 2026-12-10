@@ -81,37 +81,41 @@ function runOutLeadHours(runOutAt, resetsAt) {
 }
 
 /**
- * Tokens per person on one account: the lookback days of history when there
- * are any, else today's tokens from the overview.
+ * Tokens per person on one account: earlier lookback days from history plus
+ * today's live tokens from the overview.
  * @param {SuggestAccount} account
  * @param {{ days?: HistoryDay[] } | undefined} accountHistory
  * @param {string} fromKey @param {string} toKey
  * @returns {Usage}
  */
 function usageOf(account, accountHistory, fromKey, toKey) {
+  // Today always comes from the live overview: history's row for today lags
+  // the devices by up to a tick. History supplies the earlier days only, and
+  // the history endpoint zero-fills days it never saw, so a range with no
+  // tokens counts as no history.
   const days = (Array.isArray(accountHistory?.days) ? accountHistory.days : [])
-    .filter((day) => typeof day?.date === 'string' && day.date >= fromKey && day.date <= toKey);
+    .filter((day) => typeof day?.date === 'string' && day.date >= fromKey && day.date < toKey);
   /** @type {Map<string, number>} */
   const byPerson = new Map();
   let total = 0;
-  if (days.length) {
-    for (const day of days) {
-      let attributed = 0;
-      for (const [personId, tokens] of Object.entries(day.tokensByPerson || {})) {
-        if (!positive(tokens)) continue;
-        byPerson.set(personId, (byPerson.get(personId) || 0) + tokens);
-        attributed += tokens;
-      }
-      total += Math.max(positive(day.tokens) ? day.tokens : 0, attributed);
+  for (const day of days) {
+    let attributed = 0;
+    for (const [personId, tokens] of Object.entries(day.tokensByPerson || {})) {
+      if (!positive(tokens)) continue;
+      byPerson.set(personId, (byPerson.get(personId) || 0) + tokens);
+      attributed += tokens;
     }
-    return { fromHistory: true, total, byPerson };
+    total += Math.max(positive(day.tokens) ? day.tokens : 0, attributed);
   }
+  const fromHistory = total > 0;
+  let today = 0;
   for (const person of account.people || []) {
     if (!positive(person.todayTokens)) continue;
-    total += person.todayTokens;
+    today += person.todayTokens;
     if (person.personId) byPerson.set(person.personId, (byPerson.get(person.personId) || 0) + person.todayTokens);
   }
-  return { fromHistory: false, total: Math.max(total, positive(account.todayTokens) ? account.todayTokens : 0), byPerson };
+  total += Math.max(today, positive(account.todayTokens) ? account.todayTokens : 0);
+  return { fromHistory, total, byPerson };
 }
 
 /** @param {AccountState} a @param {AccountState} b */

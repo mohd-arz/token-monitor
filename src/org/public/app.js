@@ -182,6 +182,13 @@
 
   async function refresh() {
     const route = currentRoute();
+    // Data for views that are not on screen is dropped rather than kept: a
+    // roster or device edit on one view changes the others, and the hashchange
+    // handler reloads whatever is missing when the manager navigates there.
+    if (route.view !== 'accounts') state.suggestions = null;
+    for (const id of [...state.history.keys()]) {
+      if (route.view !== 'account' || id !== route.id) state.history.delete(id);
+    }
     const [overview] = await Promise.all([
       api('/admin/api/overview'),
       route.view === 'accounts' ? loadSuggestions() : null,

@@ -106,6 +106,20 @@ function createOrgExtension({
 
   // --- Phase 1 registrations go below, one block per workstream ------------
 
+  // --- Phase 1 C: rebalancing suggestions -----------------------------------
+  {
+    const { suggestMoves } = require('./suggest');
+    // Per-account daily history (CONTRACTS "Suggestions input"); null until
+    // workstream A's store is wired in here, and suggestMoves() then falls
+    // back to today's tokens and says so in `notes`.
+    /** @type {() => import('./suggest').SuggestHistory | null} */
+    const suggestionHistory = () => null;
+    router.get(/^\/admin\/api\/suggestions$/, () => {
+      const { accounts, people } = overview();
+      return { body: suggestMoves({ accounts, people, history: suggestionHistory(), options: { now: now() } }) };
+    });
+  }
+
   return {
     handle: router.handle,
     router,

@@ -96,6 +96,7 @@ All JSON. Everything under `/admin/api/*` except `login` requires the admin sess
 | `POST /admin/api/logout` | → `200`, clears the cookie. |
 | `GET /admin/api/session` | → `{authenticated:true, expiresAt}` |
 | `GET /admin/api/overview` | → live overview (shape below). |
+| `GET /admin/api/suggestions` | → `{generatedAt, moves, notes}` (see "Suggestions input"). |
 | `PUT /admin/api/people/:id` | `{name, active?}` → person. Creates if missing. |
 | `DELETE /admin/api/people/:id` | Removes the person, their roster slots and manual device mappings. |
 | `PUT /admin/api/devices/:deviceId/owner` | `{personId}` (or `{personId:null}` to clear the override) → mapping. |
@@ -136,6 +137,37 @@ Route handlers return `{ status?, body?, headers? }`; throwing `OrgInputError` m
 ```
 
 `observed` is `null` until any device reports the account. `people[].personId` is `null` for usage from a device with no person yet (its `deviceIds` say which). A device whose own day has ended contributes no `todayTokens`. Phase 1 adds fields (`projection`, `sessionCapHits`, …); readers must ignore unknown fields.
+
+## Suggestions input (owner: `src/org/suggest.js`)
+
+`suggestMoves({ accounts, history, people, options })` is pure. `GET /admin/api/suggestions` calls it with the live overview's `accounts` and `people` and returns `{ generatedAt, moves, notes }`.
+
+- **`accounts`**: overview `accounts[]`. Reads `id`, `provider`, `displayName`, `plan`, `archived`, `observed.primary.{usedPercent,resetsAt}`, `todayTokens`, `people[].{personId,todayTokens}` and, when workstream A adds it, `projection.{projectedUsedAtReset,runOutAt}`. Accounts with no primary reading are skipped with a note.
+- **`history`** (optional): per-account daily rollups, the per-account `days` of `GET /admin/api/history`:
+  ```json
+  { "claude:sha256:ab12…": { "days": [{ "date": "2026-12-10", "tokens": 1234567, "tokensByPerson": { "arun": 900000 } }] } }
+  ```
+  `date` is the hub-local day (`YYYY-MM-DD`); `tokens` is the account's total for that day, including usage no person is mapped to; `tokensByPerson` keys are person ids (other keys count as unattributed). Days outside the lookback window and unknown fields are ignored. The route passes `null` until A's store is wired into its block in `extension.js`.
+- **`people`**: overview `people[]` (`id`, `name`, `active`). Only listed people are moved; `active: false` people never are.
+- **Degraded input**: with no `history` (or no days for an over account), a person's share comes from today's tokens; with no `projection`, an account is judged on its current primary %. Both are stated in `notes`.
+
+Each move is `{ personId, personName, provider, fromAccountId, toAccountId, reason, before: {from, to}, after: {from, to} }` (whole percents of the primary window). Moves are listed in the order to apply them, and each move's `before` already includes the moves above it. `notes` are plain-English strings for the dashboard (degraded input, accounts left over, devices with no person, plan mismatches, or "no moves needed").
+
+Rules and `options` (defaults in `DEFAULT_SUGGEST_OPTIONS`):
+
+| Option | Default | Meaning |
+|---|---|---|
+| `overPercent` | `100` | Over: projected use at reset (else current %) at or above this. |
+| `earlyRunOutHours` | `12` | Also over: `projection.runOutAt` more than this many hours before `resetsAt`. |
+| `underPercent` | `60` | Only accounts below this may receive people; archived accounts never do. |
+| `relieveBelowPercent` | `95` | Moves try to bring each over account below this. |
+| `targetMaxPercent` | `90` | A move never pushes its target above this. |
+| `lookbackDays` | `7` | History days behind each person's share. A person with no tokens in this window has no load, so is never moved. |
+| `now` | `Date.now()` | Clock for `generatedAt` and the lookback window. |
+
+- **Load**: person's share of the account's tokens in the window × the account's basis % (projected at reset, else current). Moving the person subtracts that load from the source and adds the same points to the target: accounts of one provider are assumed to have **equal capacity**, and a note flags moves between different `plan` values.
+- **Greedy**: per provider, over accounts most-over first. Each step takes the lightest person whose move alone brings the source below `relieveBelowPercent`, else the heaviest person who fits somewhere. A person's target is the eligible account with the lowest resulting %. A person moves at most once per provider per run; Claude and Cursor are never mixed. If no move fits, or the source stays over, a note says so.
+- **Tie-breaks**: equal loads → person id ascending; equal target % → display name, then account id ascending.
 
 ## Workstream boundaries
 

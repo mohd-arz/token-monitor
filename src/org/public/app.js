@@ -7,6 +7,7 @@
   const C = globalThis.OrgCore;
   const { dailyChart, shortDate } = globalThis.OrgCharts;
   const REFRESH_MS = 60_000;
+  const UNMATCHED_TITLE = 'Cursor chats that no PC on this login has claimed as its own: a PC without the current agent, or Cursor used where no agent runs';
 
   const state = {
     overview: null,
@@ -362,23 +363,31 @@
 
   function personChip(row, account) {
     const roster = account.roster || [];
-    const label = row.personId ? nameOf(row.personId) : row.deviceIds.join(', ');
+    const label = row.unmatched ? 'Not matched to a PC' : row.personId ? nameOf(row.personId) : row.deviceIds.join(', ');
     const off = row.personId && !roster.includes(row.personId);
-    const classes = ['chip', row.personId ? '' : 'unknown', off ? 'off-roster' : '', row.todayTokens ? '' : 'idle'].filter(Boolean).join('.');
+    const classes = ['chip', row.unmatched ? 'unmatched' : row.personId ? '' : 'unknown', off ? 'off-roster' : '',
+      row.todayTokens || row.unreported ? '' : 'idle'].filter(Boolean).join('.');
     const title = [
-      row.personId ? `${label} (${row.personId})` : 'Device with no person yet',
-      `Devices: ${row.deviceIds.join(', ')}`,
+      row.unmatched ? UNMATCHED_TITLE : row.personId ? `${label} (${row.personId})` : 'Device with no person yet',
+      row.deviceIds.length ? `Devices: ${row.deviceIds.join(', ')}` : '',
       off ? 'Not on this account\'s roster' : '',
-      row.ambiguous ? 'This PC reported two logins today; tokens go to the newest' : ''
+      row.ambiguous ? 'This PC reported two logins today; tokens go to the newest' : '',
+      row.unreported ? 'This PC has not said which Cursor chats are its own; its usage is counted under "Not matched to a PC"' : ''
     ].filter(Boolean).join('\n');
     return h(`span.${classes}`, { title },
-      h('span.chip-name', label), h('span.chip-value', C.fmtTokens(row.todayTokens)),
+      h('span.chip-name', label), h('span.chip-value', row.unreported && !row.todayTokens ? '?' : C.fmtTokens(row.todayTokens)),
       row.ambiguous ? h('span.chip-flag', { 'aria-label': 'ambiguous' }, '?') : null);
   }
 
   function mismatchBadges(account) {
     const m = account.rosterMismatch || { unlistedUsers: [], idleRostered: [] };
     const out = [];
+    const unreported = account.unreportedDeviceIds || [];
+    if (unreported.length) {
+      out.push(h('span.badge.mismatch', {
+        title: `These PCs have not said which Cursor chats are theirs, so their usage shows as not matched: ${unreported.join(', ')}. Update their agent, or check they can reach the hub.`
+      }, `${unreported.length} ${unreported.length === 1 ? 'PC needs' : 'PCs need'} the current agent`));
+    }
     if (m.unlistedUsers.length) {
       out.push(h('span.badge.mismatch', { title: 'Used this account today but is not on its roster' },
         `Not on roster: ${m.unlistedUsers.map(nameOf).join(', ')}`));
@@ -614,7 +623,7 @@
       }
     }
     const rows = new Map();
-    for (const p of account.people) rows.set(p.personId || `device:${p.deviceIds.join(',')}`, p);
+    for (const p of account.people) rows.set(p.unmatched ? 'unmatched' : p.personId || `device:${p.deviceIds.join(',')}`, p);
     for (const id of account.roster) if (!rows.has(id)) rows.set(id, { personId: id, deviceIds: [], todayTokens: 0 });
     for (const id of monthly.keys()) if (!rows.has(id) && personById(id)) rows.set(id, { personId: id, deviceIds: [], todayTokens: 0 });
     const list = [...rows.values()].sort((a, b) => b.todayTokens - a.todayTokens || (monthly.get(b.personId) || 0) - (monthly.get(a.personId) || 0));
@@ -630,13 +639,13 @@
           const onRoster = p.personId && account.roster.includes(p.personId);
           const share = total ? (p.todayTokens / total) * 100 : 0;
           return h('tr',
-            h('td', p.personId ? h('span', nameOf(p.personId)) : h('span.muted', 'No person'), p.ambiguous ? h('span.chip-flag', { title: 'This PC reported two logins today' }, '?') : null),
+            h('td', p.unmatched ? h('span.muted', { title: UNMATCHED_TITLE }, 'Not matched to a PC') : p.personId ? h('span', nameOf(p.personId)) : h('span.muted', 'No person'), p.ambiguous ? h('span.chip-flag', { title: 'This PC reported two logins today' }, '?') : null),
             h('td.hide-sm.small.mono', p.deviceIds.join(', ') || '—'),
-            h('td.num', C.fmtTokens(p.todayTokens)),
-            h('td.num', h('span.share', h('span.share-bar', { style: { width: `${Math.round(share)}%` } }), h('span', total ? C.fmtPct(share) : '—'))),
+            h('td.num', p.unreported && !p.todayTokens ? h('span.muted', { title: 'This PC has not said which Cursor chats are its own' }, '?') : C.fmtTokens(p.todayTokens)),
+            h('td.num', h('span.share', h('span.share-bar', { style: { width: `${Math.round(share)}%` } }), h('span', total && !(p.unreported && !p.todayTokens) ? C.fmtPct(share) : '—'))),
             showMonthly ? h('td.num', p.personId ? C.fmtTokens(monthly.get(p.personId) || 0) : '—') : null,
-            h('td', !p.personId ? h('a', { href: '#/people' }, 'Assign PC')
-              : onRoster ? (p.todayTokens ? h('span.ok-text', 'On roster') : h('span.muted', 'On roster, idle'))
+            h('td', p.unmatched ? h('span.muted', '—') : !p.personId ? h('a', { href: '#/people' }, 'Assign PC')
+              : onRoster ? (p.todayTokens ? h('span.ok-text', 'On roster') : p.unreported ? h('span.muted', 'On roster, PC not reporting') : h('span.muted', 'On roster, idle'))
                 : h('span.warn-text', 'Not on roster')));
         })))) : h('p.muted', 'Nobody uses this account yet.'));
   }

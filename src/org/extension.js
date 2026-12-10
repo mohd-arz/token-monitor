@@ -4,6 +4,7 @@
 const path = require('node:path');
 const { createAdminAuth } = require('./auth');
 const { createCentralPolling } = require('./central');
+const { createCursorConversationRegistry } = require('./cursorRegistry');
 const { buildOverview } = require('./observe');
 const { createAdminRouter, isSecureRequest } = require('./routes');
 const { createOrgStore } = require('./store');
@@ -20,6 +21,7 @@ const TICK_MS = 60_000;
  * @param {{
  *   getDevices: () => any[],
  *   staleAfterMs: number,
+ *   deviceSecret: string,
  *   adminPassword: string,
  *   orgDataFile: string,
  *   sessionHours?: number,
@@ -31,13 +33,16 @@ const TICK_MS = 60_000;
  * }} options
  */
 function createOrgExtension({
-  getDevices, staleAfterMs, adminPassword, orgDataFile, sessionHours = 12,
+  getDevices, staleAfterMs, deviceSecret, adminPassword, orgDataFile, sessionHours = 12,
   orgCredentialsFile, centralTransport, centralFetchers,
   now = () => Date.now(), logger = console
 }) {
   const store = createOrgStore({ dataFile: orgDataFile, now: () => new Date(now()) });
   const auth = createAdminAuth({ password: adminPassword, sessionHours, now });
   const router = createAdminRouter({ auth, logger });
+  // D19: which Cursor conversations each PC holds, sent by the org launcher.
+  const cursorRegistry = createCursorConversationRegistry({ secret: deviceSecret, now });
+  const cursorConversations = cursorRegistry.lookup;
 
   /** @type {Array<(devices: any[], at: number) => void>} */
   const tickHandlers = [];
@@ -57,14 +62,14 @@ function createOrgExtension({
 
   function overview() {
     const devices = getDevices();
-    const result = buildOverview(devices, store.get(), { now: now(), staleAfterMs });
+    const result = buildOverview(devices, store.get(), { now: now(), staleAfterMs, cursorConversations });
     for (const decorate of overviewDecorators) decorate(result, devices);
     return result;
   }
 
   // --- Phase 0: account discovery -----------------------------------------
   tickHandlers.push((devices, at) => {
-    const ids = buildOverview(devices, store.get(), { now: at, staleAfterMs }).accounts.map((a) => a.id);
+    const ids = buildOverview(devices, store.get(), { now: at, staleAfterMs, cursorConversations }).accounts.map((a) => a.id);
     store.observeAccounts(ids);
   });
 
@@ -137,7 +142,7 @@ function createOrgExtension({
     const historyFile = process.env.TOKEN_MONITOR_ORG_HISTORY_FILE || path.join(path.dirname(orgDataFile), 'org-history.json');
     const history = createOrgHistory({ file: historyFile, logger });
     orgHistory = history;
-    tickHandlers.push((devices, at) => { history.tick({ at, devices, accounts: overview().accounts }); });
+    tickHandlers.push((devices, at) => { history.tick({ at, devices, accounts: overview().accounts, cursorConversations }); });
     overviewDecorators.push((result) => history.decorate(result, now()));
     router.get(/^\/admin\/api\/history$/, ({ url }) => ({ body: history.query(url.searchParams, store.get(), now()) }));
   }
@@ -175,7 +180,8 @@ function createOrgExtension({
   }
 
   return {
-    handle: router.handle,
+    /** @type {typeof router.handle} */
+    handle: async (req, res, url) => (await cursorRegistry.handle(req, res, url)) || router.handle(req, res, url),
     router,
     store,
     overview,

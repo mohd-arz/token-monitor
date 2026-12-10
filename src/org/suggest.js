@@ -32,7 +32,7 @@ const WINDOW_NOUNS = /** @type {Record<string, string>} */ ({ claude: 'weekly li
 /**
  * @typedef {{ usedPercent: number, resetsAt: string | null }} WindowReading
  * @typedef {{ projectedUsedAtReset?: number | null, runOutAt?: string | null }} Projection
- * @typedef {{ personId: string | null, todayTokens: number }} AccountPerson
+ * @typedef {{ personId: string | null, todayTokens: number, unmatched?: boolean }} AccountPerson
  * @typedef {{
  *   id: string, provider: string, displayName?: string, plan?: string, archived?: boolean,
  *   observed?: { primary?: WindowReading | null } | null,
@@ -40,7 +40,7 @@ const WINDOW_NOUNS = /** @type {Record<string, string>} */ ({ claude: 'weekly li
  *   todayTokens?: number,
  *   people?: AccountPerson[]
  * }} SuggestAccount
- * @typedef {{ date: string, tokens?: number, tokensByPerson?: Record<string, number> }} HistoryDay
+ * @typedef {{ date: string, tokens?: number, unmatchedTokens?: number, tokensByPerson?: Record<string, number> }} HistoryDay
  * @typedef {Record<string, { days?: HistoryDay[] } | undefined>} SuggestHistory
  * @typedef {{ id: string, name?: string, active?: boolean }} SuggestPerson
  * @typedef {Partial<typeof DEFAULT_SUGGEST_OPTIONS> & { now?: number }} SuggestOptions
@@ -50,7 +50,7 @@ const WINDOW_NOUNS = /** @type {Record<string, string>} */ ({ claude: 'weekly li
  *   fromAccountId: string, toAccountId: string, reason: string,
  *   before: PercentPair, after: PercentPair
  * }} Move
- * @typedef {{ fromHistory: boolean, total: number, byPerson: Map<string, number> }} Usage
+ * @typedef {{ fromHistory: boolean, total: number, byPerson: Map<string, number>, unmatched: number }} Usage
  * @typedef {{
  *   account: SuggestAccount, name: string, basis: number, current: number,
  *   projected: boolean, leadHours: number | null, usage: Usage
@@ -98,7 +98,10 @@ function usageOf(account, accountHistory, fromKey, toKey) {
   /** @type {Map<string, number>} */
   const byPerson = new Map();
   let total = 0;
+  // Account-wide usage no PC claimed (Cursor, D19): not fixable by assigning PCs.
+  let unmatched = 0;
   for (const day of days) {
+    if (positive(day.unmatchedTokens)) unmatched += day.unmatchedTokens;
     let attributed = 0;
     for (const [personId, tokens] of Object.entries(day.tokensByPerson || {})) {
       if (!positive(tokens)) continue;
@@ -112,10 +115,11 @@ function usageOf(account, accountHistory, fromKey, toKey) {
   for (const person of account.people || []) {
     if (!positive(person.todayTokens)) continue;
     today += person.todayTokens;
+    if (person.unmatched) unmatched += person.todayTokens;
     if (person.personId) byPerson.set(person.personId, (byPerson.get(person.personId) || 0) + person.todayTokens);
   }
   total += Math.max(today, positive(account.todayTokens) ? account.todayTokens : 0);
-  return { fromHistory, total, byPerson };
+  return { fromHistory, total, byPerson, unmatched };
 }
 
 /** @param {AccountState} a @param {AccountState} b */
@@ -217,8 +221,13 @@ function suggestMoves({ accounts, history = null, people = [], options = {} }) {
         candidates.push({ personId, share, load: share * source.basis });
       }
       candidates.sort((a, b) => b.load - a.load || a.personId.localeCompare(b.personId));
-      if (usage.total && (usage.total - known) / usage.total >= 0.05) {
-        note(`About ${Math.round((usage.total - known) / usage.total * 100)}% of ${source.name}'s tokens come from devices with no person assigned; assign them in People & devices so they can be moved.`);
+      const unmatched = Math.min(usage.unmatched, Math.max(0, usage.total - known));
+      const unassigned = usage.total - known - unmatched;
+      if (usage.total && unassigned / usage.total >= 0.05) {
+        note(`About ${Math.round(unassigned / usage.total * 100)}% of ${source.name}'s tokens come from devices with no person assigned; assign them in People & devices so they can be moved.`);
+      }
+      if (usage.total && unmatched / usage.total >= 0.05) {
+        note(`About ${Math.round(unmatched / usage.total * 100)}% of ${source.name}'s tokens are Cursor chats no PC has claimed; PCs on this login need the current agent so their people can be moved.`);
       }
 
       /** @param {number} load */

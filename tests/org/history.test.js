@@ -224,7 +224,7 @@ test('history query validates input and returns dense days', (t) => {
   assert.equal(result.days[0].date, '2026-11-11');
   assert.equal(result.days[29].date, '2026-12-10');
   assert.deepEqual(result.days[0], {
-    date: '2026-11-11', tokens: 0, tokensByPerson: {}, tokensByDevice: {}, unassignedTokens: 0,
+    date: '2026-11-11', tokens: 0, unmatchedTokens: 0, tokensByPerson: {}, tokensByDevice: {}, unassignedTokens: 0,
     maxPrimaryPercent: null, primaryConsumed: 0, sessionCapHits: 0
   });
   assert.equal(result.days[29].unassignedTokens, 50, 'a device with no person yet');
@@ -241,11 +241,13 @@ test('deviceAccountTokens follows the newest row per provider and ignores other 
       cursorRow({ updatedAt })
     ]
   });
-  assert.deepEqual(deviceAccountTokens(record), [
-    { provider: 'claude', accountId: ID_B, dayKey: '2026-12-10', tokens: 100 },
-    { provider: 'cursor', accountId: `cursor:${CURSOR_A}`, dayKey: '2026-12-10', tokens: 40 }
+  // Cursor reports the whole account (D19): with no local conversation list
+  // the PC's own share is unknown, and the account total is kept apart.
+  assert.deepEqual(deviceAccountTokens(record, () => null), [
+    { provider: 'claude', accountId: ID_B, dayKey: '2026-12-10', tokens: 100, reported: 0 },
+    { provider: 'cursor', accountId: `cursor:${CURSOR_A}`, dayKey: '2026-12-10', tokens: null, reported: 40 }
   ]);
   // Stored hub records keep usage under `periods`.
   const stored = { ...record, today: undefined, periods: { today: { clients: { claude: 7 } } } };
-  assert.equal(deviceAccountTokens(stored)[0].tokens, 7);
+  assert.equal(deviceAccountTokens(stored, () => null)[0].tokens, 7);
 });

@@ -1,0 +1,9 @@
+# BuildKit reads <Dockerfile>.dockerignore from beside the Dockerfile, so the
+# repository root needs no .dockerignore of its own. Send only what the hub uses.
+*
+!package.json
+!package-lock.json
+!src/hub/**
+!src/shared/**
+!src/org/**
+**/*.test.js

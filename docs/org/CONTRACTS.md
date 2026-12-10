@@ -30,7 +30,7 @@ employee PC (agent)  --POST /api/ingest (device secret)-->  org hub  <--browser 
 | `TOKEN_MONITOR_ADMIN_PASSWORD` | — (required) | Manager password. The org hub refuses to start without it. |
 | `TOKEN_MONITOR_ORG_DATA_FILE` | `data/org.json` | People, accounts, rosters, device owners. |
 | `TOKEN_MONITOR_ORG_HISTORY_FILE` | `data/org-history.json` | Daily account history (workstream A). |
-| `TOKEN_MONITOR_ORG_CREDENTIALS_FILE` | `org-credentials.json` beside the org data file | Central-poll sessions (workstream D). Owner-only: mode `0600` on POSIX; on Windows inheritance removed and full control for the hub's user SID only. |
+| `TOKEN_MONITOR_ORG_CREDENTIALS_FILE` | `org-credentials.json` beside the org data file | Central-poll sessions (workstream D). Owner-only: mode `0600` on POSIX; on Windows a protected DACL whose only entry is full control for the hub's user (no inherited or explicit SYSTEM/Administrators entries). |
 | `TOKEN_MONITOR_ADMIN_SESSION_HOURS` | `12` | Admin cookie lifetime. |
 
 Existing hub env (`TOKEN_MONITOR_SECRET`, `TOKEN_MONITOR_PORT`, `TOKEN_MONITOR_DATA_FILE`, …) is unchanged.

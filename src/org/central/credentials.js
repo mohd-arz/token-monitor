@@ -52,36 +52,36 @@ function normalizeCredentials(raw, logger) {
   return doc;
 }
 
-/**
- * The SID of the user this process runs as. A SID, not a name, so a service
- * account or a renamed user cannot resolve to someone else.
- * @param {(command: string, args: string[], options: childProcess.ExecFileSyncOptions) => string | Buffer} exec
- */
-function currentWindowsUserSid(exec) {
-  const output = String(exec('whoami', ['/user', '/fo', 'csv', '/nh'], { windowsHide: true, encoding: 'utf8' }));
-  const match = output.match(/S-1-[0-9-]+/);
-  if (!match) throw new Error('Could not determine the current Windows user SID');
-  return match[0];
-}
+// Replaces the whole DACL with one protected entry for the current user.
+// icacls cannot do this: /inheritance:r keeps explicit ACEs, and a file created
+// by an elevated or SYSTEM process gets explicit SYSTEM and Administrators ACEs
+// from the token's default DACL. The path arrives through the environment so it
+// is never parsed as PowerShell.
+const RESTRICT_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  '$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User',
+  '$security = New-Object System.Security.AccessControl.FileSecurity',
+  '$security.SetAccessRuleProtection($true, $false)',
+  "$security.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($user, 'FullControl', 'Allow')))",
+  '[System.IO.File]::SetAccessControl($env:TOKEN_MONITOR_RESTRICT_PATH, $security)'
+].join('; ');
 
 /**
- * Restricts a file to the current user. POSIX: mode 0600. Windows: drops
- * inherited ACEs and grants full control to the current user's SID only.
+ * Restricts a file to the current user. POSIX: mode 0600. Windows: a protected
+ * DACL holding a single full-control entry for the current user.
  * @param {{ platform?: NodeJS.Platform, execFileSync?: ExecFile }} [options]
  * @returns {RestrictFile}
  */
 function createFileRestrictor({ platform = process.platform, execFileSync = childProcess.execFileSync } = {}) {
   if (platform !== 'win32') return (filePath) => fs.chmodSync(filePath, 0o600);
-  // System32 by absolute path: a PATH entry (Git Bash ships its own whoami)
-  // must not decide who may read the secrets.
-  const system32 = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
-  /** @type {ExecFile} */
-  const exec = (command, args, options) => execFileSync(path.win32.join(system32, `${command}.exe`), args, options);
-  /** @type {string | null} */
-  let sid = null;
+  // By absolute path: a PATH entry must not decide who may read the secrets.
+  const powershell = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   return (filePath) => {
-    sid ??= currentWindowsUserSid(exec);
-    exec('icacls', [filePath, '/inheritance:r', '/grant:r', `*${sid}:(F)`], { windowsHide: true, stdio: 'ignore' });
+    execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', RESTRICT_SCRIPT], {
+      windowsHide: true,
+      stdio: 'ignore',
+      env: { ...process.env, TOKEN_MONITOR_RESTRICT_PATH: filePath }
+    });
   };
 }
 

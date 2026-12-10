@@ -48,6 +48,20 @@ test('the credentials file is written restricted to the current user, and stays 
   assert.equal(reloaded.get(claudeAccountId())?.secret, `sessionKey=${CLAUDE_SECRET}`);
 });
 
+test('restricting also removes explicit permissions, as an elevated or SYSTEM hub gets on new files', (t) => {
+  const file = tempFile(t);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '{}\n');
+  if (process.platform === 'win32') {
+    // The explicit (not inherited) Administrators entry Windows adds for an elevated process.
+    childProcess.execFileSync('icacls', [file, '/grant', '*S-1-5-32-544:(F)'], { windowsHide: true, stdio: 'ignore' });
+  } else {
+    fs.chmodSync(file, 0o644);
+  }
+  createFileRestrictor()(file);
+  assertOwnerOnly(file);
+});
+
 test('nothing is written when the file cannot be restricted', (t) => {
   const file = tempFile(t);
   const credentials = createCentralCredentials({
@@ -59,21 +73,22 @@ test('nothing is written when the file cannot be restricted', (t) => {
   assert.equal(credentials.get(claudeAccountId()), null, 'memory is unchanged after a failed write');
 });
 
-test('the Windows restrictor grants the current SID only', () => {
+test('the Windows restrictor replaces the whole DACL with the current user only', () => {
   const calls = [];
-  const execFileSync = (command, args) => {
-    calls.push([command, ...args]);
-    return command.endsWith('whoami.exe') ? '"office\\hubuser","S-1-5-21-1-2-3-1001"\r\n' : '';
+  const execFileSync = (command, args, options) => {
+    calls.push({ command, args, path: options.env.TOKEN_MONITOR_RESTRICT_PATH });
+    return '';
   };
   const restrict = createFileRestrictor({ platform: 'win32', execFileSync: /** @type {any} */ (execFileSync) });
   restrict('C:\\data\\a.json');
-  restrict('C:\\data\\b.json');
-  const system32 = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
-  assert.deepEqual(calls, [
-    [path.win32.join(system32, 'whoami.exe'), '/user', '/fo', 'csv', '/nh'],
-    [path.win32.join(system32, 'icacls.exe'), 'C:\\data\\a.json', '/inheritance:r', '/grant:r', '*S-1-5-21-1-2-3-1001:(F)'],
-    [path.win32.join(system32, 'icacls.exe'), 'C:\\data\\b.json', '/inheritance:r', '/grant:r', '*S-1-5-21-1-2-3-1001:(F)']
-  ]);
+  restrict("C:\\data\\it's; $(evil).json");
+  const powershell = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  assert.deepEqual(calls.map((call) => call.command), [powershell, powershell]);
+  assert.deepEqual(calls.map((call) => call.path), ['C:\\data\\a.json', "C:\\data\\it's; $(evil).json"]);
+  const script = calls[0].args.at(-1);
+  assert.ok(script.includes('SetAccessRuleProtection($true, $false)'), 'inherited ACEs are dropped, not copied');
+  assert.ok(script.includes('New-Object System.Security.AccessControl.FileSecurity'), 'starts from an empty DACL, so explicit ACEs go too');
+  assert.doesNotMatch(script, /data/, 'the path never reaches the script text');
 });
 
 test('invalid entries in the file are dropped on load', (t) => {

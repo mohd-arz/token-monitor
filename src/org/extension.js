@@ -1,0 +1,132 @@
+// @ts-check
+'use strict';
+
+const { createAdminAuth } = require('./auth');
+const { buildOverview } = require('./observe');
+const { createAdminRouter, isSecureRequest } = require('./routes');
+const { createOrgStore } = require('./store');
+
+const TICK_MS = 60_000;
+
+/**
+ * The org edition's single seam onto a hub (docs/org/CONTRACTS.md).
+ *
+ * Phase 1 workstreams register here, each in its own clearly separated block:
+ * routes through `router`, periodic work through `onTick`, overview fields
+ * through `decorateOverview`.
+ *
+ * @param {{
+ *   getDevices: () => any[],
+ *   staleAfterMs: number,
+ *   adminPassword: string,
+ *   orgDataFile: string,
+ *   sessionHours?: number,
+ *   now?: () => number,
+ *   logger?: Pick<Console, 'error' | 'warn'>
+ * }} options
+ */
+function createOrgExtension({
+  getDevices, staleAfterMs, adminPassword, orgDataFile, sessionHours = 12,
+  now = () => Date.now(), logger = console
+}) {
+  const store = createOrgStore({ dataFile: orgDataFile, now: () => new Date(now()) });
+  const auth = createAdminAuth({ password: adminPassword, sessionHours, now });
+  const router = createAdminRouter({ auth, logger });
+
+  /** @type {Array<(devices: any[], at: number) => void>} */
+  const tickHandlers = [];
+  /** @type {Array<(overview: any, devices: any[]) => void>} */
+  const overviewDecorators = [];
+  /** @type {NodeJS.Timeout | null} */
+  let timer = null;
+
+  /** Periodic work reads device records on a timer, never on every ingest. */
+  function tick() {
+    const devices = getDevices();
+    const at = now();
+    for (const handler of tickHandlers) {
+      try { handler(devices, at); } catch (error) { logger.error('Org tick handler failed:', error); }
+    }
+  }
+
+  function overview() {
+    const devices = getDevices();
+    const result = buildOverview(devices, store.get(), { now: now(), staleAfterMs });
+    for (const decorate of overviewDecorators) decorate(result, devices);
+    return result;
+  }
+
+  // --- Phase 0: account discovery -----------------------------------------
+  tickHandlers.push((devices, at) => {
+    const ids = buildOverview(devices, store.get(), { now: at, staleAfterMs }).accounts.map((a) => a.id);
+    store.observeAccounts(ids);
+  });
+
+  // --- Phase 0: session -----------------------------------------------------
+  /** @type {import('./routes').RouteHandler} */
+  const loginRoute = ({ req, body }) => {
+    const ip = req.socket.remoteAddress || 'unknown';
+    const result = auth.login(ip, body?.password);
+    if (!result.ok) {
+      if (result.reason === 'rate_limited') return { status: 429, body: { error: 'rate_limited' }, headers: { 'retry-after': '60' } };
+      return { status: 401, body: { error: 'unauthorized' } };
+    }
+    return {
+      body: { ok: true, expiresAt: new Date(result.expiresAt).toISOString() },
+      headers: { 'set-cookie': auth.sessionCookie(result.token, result.expiresAt, isSecureRequest(req)) }
+    };
+  };
+  router.post(/^\/admin\/api\/login$/, loginRoute, { auth: false });
+
+  router.post(/^\/admin\/api\/logout$/, ({ req }) => {
+    auth.logout(req);
+    return { body: { ok: true }, headers: { 'set-cookie': auth.clearedCookie() } };
+  }, { auth: false });
+
+  router.get(/^\/admin\/api\/session$/, ({ req }) => {
+    const expiresAt = /** @type {number} */ (auth.sessionOf(req));
+    return { body: { authenticated: true, expiresAt: new Date(expiresAt).toISOString() } };
+  });
+
+  // --- Phase 0: roster ------------------------------------------------------
+  router.get(/^\/admin\/api\/overview$/, () => ({ body: overview() }));
+
+  router.put(/^\/admin\/api\/people\/([^/]+)$/, ({ params, body }) => ({ body: store.upsertPerson(params[0], body || {}) }));
+
+  router.del(/^\/admin\/api\/people\/([^/]+)$/, ({ params }) => {
+    store.deletePerson(params[0]);
+    return { body: { ok: true } };
+  });
+
+  router.put(/^\/admin\/api\/devices\/([^/]+)\/owner$/, ({ params, body }) => ({
+    body: { deviceId: params[0], owner: store.setDeviceOwner(params[0], body?.personId ?? null) }
+  }));
+
+  router.put(/^\/admin\/api\/accounts\/([^/]+)$/, ({ params, body }) => ({ body: store.updateAccount(params[0], body) }));
+
+  // --- Phase 1 registrations go below, one block per workstream ------------
+
+  return {
+    handle: router.handle,
+    router,
+    store,
+    overview,
+    /** @param {(devices: any[], at: number) => void} handler */
+    onTick: (handler) => { tickHandlers.push(handler); },
+    /** @param {(overview: any, devices: any[]) => void} decorator */
+    decorateOverview: (decorator) => { overviewDecorators.push(decorator); },
+    tick,
+    start() {
+      if (timer) return;
+      tick();
+      timer = setInterval(tick, TICK_MS);
+      timer.unref();
+    },
+    stop() {
+      if (timer) clearInterval(timer);
+      timer = null;
+    }
+  };
+}
+
+module.exports = { createOrgExtension, TICK_MS };

@@ -39,6 +39,15 @@ module.exports = [
   },
 
   {
+    // ORG HOOK: the org dashboard (docs/org) is plain browser script served by the hub.
+    files: ['src/org/public/**/*.js'],
+    languageOptions: {
+      sourceType: 'script',
+      globals: globals.browser,
+    },
+  },
+
+  {
     // The plugin host page and the Worker prelude run in the plugin sandbox.
     files: ['src/electron/plugins/host/runtime.js', 'src/electron/plugins/host/prelude.js', 'src/electron/plugins/host/message.js'],
     languageOptions: {

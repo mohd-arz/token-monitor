@@ -70,7 +70,11 @@ function createHub({
   broadcastDelayMs = 100,
   persistIntervalMs = 0,
   dataFile = path.join(projectRoot(), 'data', 'devices.json'),
-  logger = console
+  logger = console,
+  // ORG HOOK: extra `async (req, res, url) => boolean` handlers run before the
+  // device-secret gate; returning true means the request was handled. Used by
+  // src/org/ for its own /admin routes, which carry their own authentication.
+  requestHandlers = []
 } = {}) {
   if (!Number.isFinite(persistIntervalMs) || persistIntervalMs < 0 || persistIntervalMs > 2147483647) {
     throw new RangeError('persistIntervalMs must be a finite number between 0 and 2147483647 milliseconds');
@@ -554,6 +558,11 @@ function createHub({
         secretRequired: Boolean(secret),
         now: new Date().toISOString()
       });
+    }
+
+    // ORG HOOK: see requestHandlers above.
+    for (const handler of requestHandlers) {
+      if (await handler(req, res, url)) return;
     }
 
     if (!isAuthorized(req, secret)) return sendJson(res, 401, { error: 'unauthorized' });

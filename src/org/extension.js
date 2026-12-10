@@ -106,6 +106,19 @@ function createOrgExtension({
 
   // --- Phase 1 registrations go below, one block per workstream ------------
 
+  // --- Phase 1 A: history & projection (src/org/history.js) ---------------
+  // Requires stay inside the block so parallel workstream PRs merge cleanly.
+  {
+    const path = require('node:path');
+    const { createOrgHistory } = require('./history');
+    // Default sits beside org.json, i.e. data/org-history.json for the default org file.
+    const historyFile = process.env.TOKEN_MONITOR_ORG_HISTORY_FILE || path.join(path.dirname(orgDataFile), 'org-history.json');
+    const history = createOrgHistory({ file: historyFile, logger });
+    tickHandlers.push((devices, at) => { history.tick({ at, devices, accounts: overview().accounts }); });
+    overviewDecorators.push((result) => history.decorate(result, now()));
+    router.get(/^\/admin\/api\/history$/, ({ url }) => ({ body: history.query(url.searchParams, store.get(), now()) }));
+  }
+
   return {
     handle: router.handle,
     router,

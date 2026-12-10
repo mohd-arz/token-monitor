@@ -135,7 +135,77 @@ Route handlers return `{ status?, body?, headers? }`; throwing `OrgInputError` m
 }
 ```
 
-`observed` is `null` until any device reports the account. `people[].personId` is `null` for usage from a device with no person yet (its `deviceIds` say which). A device whose own day has ended contributes no `todayTokens`. Phase 1 adds fields (`projection`, `sessionCapHits`, …); readers must ignore unknown fields.
+`observed` is `null` until any device reports the account. `people[].personId` is `null` for usage from a device with no person yet (its `deviceIds` say which). A device whose own day has ended contributes no `todayTokens`. Phase 1 adds fields (`projection` and `sessionCapHits7d`: see [History](#history-owner-srcorghistoryjs-srcorgprojectionjs); others per workstream); readers must ignore unknown fields.
+
+## History (owner: `src/org/history.js`, `src/org/projection.js`)
+
+History is fed by the extension tick (60 s) from the decorated overview and `hub.getDevices()`; it never registers `hub.onStats`. It lives in `TOKEN_MONITOR_ORG_HISTORY_FILE`, default `org-history.json` **beside `org.json`** (so `data/org-history.json` for the default org file). The file is rewritten atomically, compact JSON, and only on a tick where something changed; a failed write keeps memory and retries on the next tick.
+
+**Dates.** Day keys are `YYYY-MM-DD` in the hub process's time zone (`TZ`; a Docker hub needs `TZ` set to the office zone). Token rollups use the agent's own `periodWindows.today.key`, which in one office is the same date.
+
+**Sampling.** Per account, from `observed.primary` / `observed.session` (so central readings join too once D fills `observed`). A sample is taken when the reading is newer than the last sample and ≥ 5 min have passed (≥ 30 min if both percents and both `resetsAt` are unchanged), or at once when any `resetsAt` changes, appears or disappears. At most 288 samples per account per day; raw samples are kept 8 days, day rollups 120 days.
+
+**Rollup rules** (per account and day):
+- `tokensByDevice`: each device's growth of its cumulative `today` counter for the provider's clients (`ORG_PROVIDER_CLIENTS`), added to the account the device is on now (newest limits row, as in observe). For a device that stays on one account this equals the max per device per day key; a device that switches account mid-day splits its day. An out-of-order record from an older device-day is ignored. Stale devices keep the tokens they already reported.
+- `maxPrimaryPercent`: highest sampled primary %.
+- `primaryConsumed`: percentage points used that day, summed between consecutive samples. A `resetsAt` change (> 1 h apart; jitter is the same window) means the meter restarted at 0, so the new value counts in full; a drop within the same known window counts 0; a drop where either side lacks `resetsAt` counts as a reset. The first sample ever is a baseline.
+- `sessionCapHits`: session `usedPercent ≥ 100`, checked every tick, counted once per 5-hour window (`resetsAt`), on the day it is first seen. Cursor has no session window: `null`.
+- Person attribution is resolved **at read time** with the current device → person mapping, so a manager's correction also fixes past days.
+
+### `GET /admin/api/history?accountId=<id>&days=30`
+
+`accountId` is `<claude|cursor>:<accountKey>` (URL-encoded); `days` is an integer 1–120 (default 30). `400` on bad input, `404` if neither the org store nor history knows the account.
+
+```json
+{
+  "accountId": "claude:sha256:ab12…",
+  "generatedAt": "2026-12-10T09:00:00.000Z",
+  "timeZone": "Asia/Kolkata",
+  "days": [{
+    "date": "2026-12-10",
+    "tokens": 1300,
+    "tokensByPerson": { "arun": 1000 },
+    "tokensByDevice": { "arun@ARUN-PC": 1000, "build-box": 300 },
+    "unassignedTokens": 300,
+    "maxPrimaryPercent": 71,
+    "primaryConsumed": 12.5,
+    "sessionCapHits": 1
+  }],
+  "samples": [{
+    "at": "2026-12-10T08:55:00.000Z",
+    "primaryPercent": 70, "primaryResetsAt": "2026-12-14T00:00:00.000Z",
+    "sessionPercent": 100, "sessionResetsAt": "2026-12-10T12:00:00.000Z"
+  }]
+}
+```
+
+`days` is dense, oldest first, ending today; a day with no data has zero tokens, `maxPrimaryPercent: null`, `primaryConsumed: 0`. `tokens = Σ tokensByPerson + unassignedTokens`. `samples` covers the last 7 days, oldest first; any percent or `resetsAt` may be `null`.
+
+### Overview additions
+
+Each `accounts[]` row gains:
+- `sessionCapHits7d`: session-cap hits over the last 7 hub days including today (`null` for Cursor).
+- `projection`: `null` when there is no current primary reading, else:
+
+```json
+{
+  "usedPercent": 71,
+  "resetsAt": "2026-12-14T00:00:00.000Z",
+  "windowStartsAt": "2026-12-07T00:00:00.000Z",
+  "elapsedPercent": 50.6,
+  "pace": 1.4,
+  "burnRatePerHour": 0.85,
+  "basis": "window",
+  "projectedUsedAtReset": 141.6,
+  "runOutAt": "2026-12-11T23:07:00.000Z"
+}
+```
+
+- Window start: Claude weekly = `resetsAt − 7 days`; Cursor included usage = one calendar month before `resetsAt` (clamped, Dec 31 → Nov 30).
+- `burnRatePerHour` (percentage points per hour) and `basis`, best evidence first: `window` = samples of the current window spanning ≥ 1 h, (current − first) ÷ span; `24h` = samples of the last 24 h spanning ≥ 1 h, consumed with the reset rules above; `window-average` = current % ÷ hours since the window started (used when there are no samples); `none` = less than 1 h of anything, rate `null`.
+- `pace` = `usedPercent ÷ elapsedPercent`; 1 means on track to reach 100 % exactly at reset. `null` before 1 % of the window has elapsed.
+- `projectedUsedAtReset` = current + rate × hours to reset; not clamped, so > 100 means it would run out. `null` without a rate or a `resetsAt`.
+- `runOutAt`: when 100 % is reached at the current rate, or `null` if that is not before reset. An account already at ≥ 100 % reports the current time.
 
 ## Workstream boundaries
 
@@ -143,7 +213,7 @@ Each Phase 1 workstream owns new files only and touches shared files only at the
 
 | WS | Owns | Seams it may touch |
 |---|---|---|
-| A — History & projection | `src/org/history.js`, `src/org/projection.js`, `tests/org/history*.test.js` | `extension.js` (register listener + `/admin/api/history`), overview `projection` field |
+| A — History & projection | `src/org/history.js`, `src/org/projection.js`, `tests/org/history*.test.js`, `tests/org/projection*.test.js` | `extension.js` (tick handler, overview decorator, `/admin/api/history`), overview `projection` / `sessionCapHits7d` fields |
 | B — Dashboard UI | `src/org/public/**` | none (consumes the API) |
 | C — Suggestions | `src/org/suggest.js`, `tests/org/suggest*.test.js` | `extension.js` (`/admin/api/suggestions`) |
 | D — Central polling | `src/org/central/**`, `tests/org/central*.test.js` | `extension.js` (routes + poller start/stop), overview `observed.source` |

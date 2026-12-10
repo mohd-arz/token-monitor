@@ -11,7 +11,7 @@ const { createOrgExtension } = require('./extension');
  * The org hub: the upstream Node hub plus the /admin extension (D7, D11).
  * @param {{
  *   port?: number, host?: string, secret: string, adminPassword: string,
- *   staleAfterMs?: number, dataFile?: string, orgDataFile?: string,
+ *   staleAfterMs?: number, dataFile?: string, orgDataFile?: string, orgCredentialsFile?: string,
  *   persistIntervalMs?: number, sessionHours?: number, logger?: Console
  * }} options
  */
@@ -23,6 +23,7 @@ function createOrgHub({
   staleAfterMs = DEFAULT_STALE_AFTER_MS,
   dataFile = path.join(projectRoot(), 'data', 'devices.json'),
   orgDataFile = path.join(projectRoot(), 'data', 'org.json'),
+  orgCredentialsFile = path.join(path.dirname(orgDataFile), 'org-credentials.json'),
   persistIntervalMs = 0,
   sessionHours = 12,
   logger = console
@@ -41,7 +42,7 @@ function createOrgHub({
     ])
   }));
   org = createOrgExtension({
-    getDevices: hub.getDevices, staleAfterMs, adminPassword, orgDataFile, sessionHours, logger
+    getDevices: hub.getDevices, staleAfterMs, adminPassword, orgDataFile, orgCredentialsFile, sessionHours, logger
   });
   const extension = org;
 
@@ -73,6 +74,8 @@ if (require.main === module) {
     persistIntervalMs: Number(args.persistIntervalMs ?? env.TOKEN_MONITOR_PERSIST_INTERVAL_MS ?? 0),
     dataFile: String(args.dataFile || env.TOKEN_MONITOR_DATA_FILE || path.join(root, 'data', 'devices.json')),
     orgDataFile: String(args.orgDataFile || env.TOKEN_MONITOR_ORG_DATA_FILE || path.join(root, 'data', 'org.json')),
+    // Unset: beside the org data file (createOrgHub's default).
+    orgCredentialsFile: env.TOKEN_MONITOR_ORG_CREDENTIALS_FILE ? String(env.TOKEN_MONITOR_ORG_CREDENTIALS_FILE) : undefined,
     sessionHours: Number(env.TOKEN_MONITOR_ADMIN_SESSION_HOURS || 12)
   };
   let orgHub;

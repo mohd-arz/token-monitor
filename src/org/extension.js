@@ -1,7 +1,9 @@
 // @ts-check
 'use strict';
 
+const path = require('node:path');
 const { createAdminAuth } = require('./auth');
+const { createCentralPolling } = require('./central');
 const { buildOverview } = require('./observe');
 const { createAdminRouter, isSecureRequest } = require('./routes');
 const { createOrgStore } = require('./store');
@@ -21,12 +23,16 @@ const TICK_MS = 60_000;
  *   adminPassword: string,
  *   orgDataFile: string,
  *   sessionHours?: number,
+ *   orgCredentialsFile?: string,
+ *   centralTransport?: typeof fetch,
+ *   centralFetchers?: Record<keyof typeof import('./central/fetchers').CENTRAL_KINDS, import('./central/fetchers').CentralFetcher>,
  *   now?: () => number,
  *   logger?: Pick<Console, 'error' | 'warn'>
  * }} options
  */
 function createOrgExtension({
   getDevices, staleAfterMs, adminPassword, orgDataFile, sessionHours = 12,
+  orgCredentialsFile, centralTransport, centralFetchers,
   now = () => Date.now(), logger = console
 }) {
   const store = createOrgStore({ dataFile: orgDataFile, now: () => new Date(now()) });
@@ -106,6 +112,19 @@ function createOrgExtension({
 
   // --- Phase 1 registrations go below, one block per workstream ------------
 
+  // --- Workstream D: central polling (src/org/central/) --------------------
+  // Registered before A so its decorator fills `observed` with a fresher central
+  // reading before A projects from `observed`.
+  const central = createCentralPolling({
+    store, now, logger,
+    credentialsFile: orgCredentialsFile || path.join(path.dirname(orgDataFile), 'org-credentials.json'),
+    ...(centralTransport ? { transport: centralTransport } : {}),
+    ...(centralFetchers ? { fetchers: centralFetchers } : {})
+  });
+  central.registerRoutes(router);
+  tickHandlers.push(central.tick);
+  overviewDecorators.push(central.decorateOverview);
+
   // --- Phase 1 A: history & projection (src/org/history.js) ---------------
   // Requires stay inside the block so parallel workstream PRs merge cleanly.
   // `orgHistory` is shared with C below, which reads its daily rollups.
@@ -174,6 +193,7 @@ function createOrgExtension({
     stop() {
       if (timer) clearInterval(timer);
       timer = null;
+      central.stop();
     }
   };
 }

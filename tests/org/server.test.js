@@ -143,7 +143,7 @@ test('the dashboard page and static files are served with a strict CSP; traversa
   const page = await fetch(`${base}/admin`);
   assert.equal(page.status, 200);
   assert.match(page.headers.get('content-security-policy'), /script-src 'self'/);
-  assert.equal((await fetch(`${base}/admin/static/placeholder.js`)).status, 200);
+  assert.equal((await fetch(`${base}/admin/static/app.js`)).status, 200);
   assert.equal((await fetch(`${base}/admin/static/..%2f..%2fserver.js`)).status, 404);
   assert.equal((await fetch(`${base}/admin/api/nope`)).status, 404);
 });

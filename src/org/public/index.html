@@ -3,26 +3,48 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Token Monitor — Org</title>
-  <link rel="stylesheet" href="/admin/static/placeholder.css">
+  <meta name="color-scheme" content="light dark">
+  <title>Token Monitor · Org</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/admin/static/app.css">
 </head>
 <body>
-  <!-- Phase 0 placeholder. Workstream B replaces everything under src/org/public/. -->
-  <main>
-    <h1>Token Monitor — Org</h1>
-    <form id="login" hidden>
-      <label>Manager password <input type="password" name="password" autocomplete="current-password" required></label>
+  <a class="skip" href="#view">Skip to content</a>
+
+  <form id="login" class="login" hidden>
+    <div class="login-card">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Token Monitor <span class="brand-sub">Org</span></div>
+      <h1>Manager sign-in</h1>
+      <p class="muted">Shared subscription usage for the office.</p>
+      <label for="password">Password</label>
+      <input id="password" type="password" name="password" autocomplete="current-password" required>
+      <p id="login-error" class="form-error" role="alert"></p>
       <button type="submit">Log in</button>
-      <p id="login-error" role="alert"></p>
-    </form>
-    <section id="app" hidden>
-      <p><button id="logout" type="button">Log out</button> <button id="refresh" type="button">Refresh</button></p>
-      <h2>Accounts</h2>
-      <table id="accounts"><thead><tr><th>Account</th><th>Weekly / included %</th><th>5-hour %</th><th>Today tokens</th><th>People today</th></tr></thead><tbody></tbody></table>
-      <h2>Devices</h2>
-      <table id="devices"><thead><tr><th>Device</th><th>Person</th><th>Last seen</th><th>Today tokens</th></tr></thead><tbody></tbody></table>
-    </section>
-  </main>
-  <script src="/admin/static/placeholder.js"></script>
+    </div>
+  </form>
+
+  <div id="app" hidden>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand" href="#/accounts"><span class="brand-mark" aria-hidden="true"></span>Token Monitor <span class="brand-sub">Org</span></a>
+        <nav id="nav" aria-label="Sections">
+          <a href="#/accounts" data-view="accounts">Accounts</a>
+          <a href="#/people" data-view="people">People &amp; devices <span id="people-badge" class="count" hidden></span></a>
+        </nav>
+        <div class="topbar-actions">
+          <span id="updated" class="muted small"></span>
+          <button id="refresh" type="button" class="secondary small-button" title="Refresh now (also every minute)">Refresh</button>
+          <button id="logout" type="button" class="ghost small-button">Log out</button>
+        </div>
+      </div>
+    </header>
+    <main id="view" tabindex="-1"></main>
+  </div>
+
+  <div id="toast" class="toast-region" aria-live="polite"></div>
+
+  <script src="/admin/static/core.js"></script>
+  <script src="/admin/static/charts.js"></script>
+  <script src="/admin/static/app.js"></script>
 </body>
 </html>

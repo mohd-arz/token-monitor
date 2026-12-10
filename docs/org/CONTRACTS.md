@@ -137,6 +137,24 @@ Route handlers return `{ status?, body?, headers? }`; throwing `OrgInputError` m
 
 `observed` is `null` until any device reports the account. `people[].personId` is `null` for usage from a device with no person yet (its `deviceIds` say which). A device whose own day has ended contributes no `todayTokens`. Phase 1 adds fields (`projection`, `sessionCapHits`, …); readers must ignore unknown fields.
 
+### What the dashboard reads from Phase 1 (workstream B)
+
+The dashboard (`src/org/public/`) feature-detects every Phase 1 addition, so A, C and D can merge in any order. If a producer ships a different name or shape, change the consumer in `src/org/public/app.js` / `core.js` in the same PR.
+
+| Producer | Dashboard reads | When it is absent |
+|---|---|---|
+| A | `accounts[].projection = { projectedUsedAtReset, runOutAt \| null, pace }` (numbers in %, ISO time) | Board falls back to a straight-line estimate from the window average (used % ÷ elapsed time) and marks it "est." |
+| A | `accounts[].sessionCapHits7d` (number) | The "cap hits in 7 days" line is hidden. |
+| A | `GET /admin/api/history?accountId=&days=30` → `days[].{date, tokens, tokensByPerson, maxPrimaryPercent, primaryConsumed, sessionCapHits}` | `404` hides the 30-day chart and the "30 days" column. |
+| C | `GET /admin/api/suggestions` → `{ moves[], notes[] }`; `notes` entries are strings | `404` hides the panel for the rest of the page load. "Update rosters" on a move only PUTs the two rosters (D6). |
+| D | `accounts[].centralSource = { configured, kind?, lastOkAt?, lastError? }` (never the secret) | The central-source form is hidden. |
+| D | `PUT …/central-source` with `{ kind, secret }`; `kind` is `claude-session-key` or `cursor-session` (`CENTRAL_KINDS` in `app.js`) | — |
+| D | `observed.source === 'central'` | Shown as "via central poll" on the card. |
+
+The primary window's length, used for the pace marker and the fallback estimate, is 7 days for Claude and the calendar month before `resetsAt` for Cursor.
+
+`scripts/org-seed.js` starts a throwaway org hub with fake devices for reviewing the dashboard by hand (`node scripts/org-seed.js --mock-phase1`, password `demo`). `--mock-phase1` adds stand-ins for the endpoints and fields above only where the real modules have not registered them.
+
 ## Workstream boundaries
 
 Each Phase 1 workstream owns new files only and touches shared files only at the listed seams. If you need to change a seam, change it here in the same PR.
@@ -144,7 +162,7 @@ Each Phase 1 workstream owns new files only and touches shared files only at the
 | WS | Owns | Seams it may touch |
 |---|---|---|
 | A — History & projection | `src/org/history.js`, `src/org/projection.js`, `tests/org/history*.test.js` | `extension.js` (register listener + `/admin/api/history`), overview `projection` field |
-| B — Dashboard UI | `src/org/public/**` | none (consumes the API) |
+| B — Dashboard UI | `src/org/public/**`, `scripts/org-seed.js`, `tests/org/dashboard*.test.js` | none (consumes the API) |
 | C — Suggestions | `src/org/suggest.js`, `tests/org/suggest*.test.js` | `extension.js` (`/admin/api/suggestions`) |
 | D — Central polling | `src/org/central/**`, `tests/org/central*.test.js` | `extension.js` (routes + poller start/stop), overview `observed.source` |
 | E — Agent, installers, hub deploy | `installers/**`, `src/org/agentDefaults.js`, `deploy/**`, `docs/org/install.md` | `package.json` scripts (org-prefixed only) |

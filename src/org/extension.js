@@ -108,15 +108,51 @@ function createOrgExtension({
 
   // --- Phase 1 A: history & projection (src/org/history.js) ---------------
   // Requires stay inside the block so parallel workstream PRs merge cleanly.
+  // `orgHistory` is shared with C below, which reads its daily rollups.
+  /** @type {ReturnType<typeof import('./history').createOrgHistory> | null} */
+  let orgHistory = null;
   {
     const path = require('node:path');
     const { createOrgHistory } = require('./history');
     // Default sits beside org.json, i.e. data/org-history.json for the default org file.
     const historyFile = process.env.TOKEN_MONITOR_ORG_HISTORY_FILE || path.join(path.dirname(orgDataFile), 'org-history.json');
     const history = createOrgHistory({ file: historyFile, logger });
+    orgHistory = history;
     tickHandlers.push((devices, at) => { history.tick({ at, devices, accounts: overview().accounts }); });
     overviewDecorators.push((result) => history.decorate(result, now()));
     router.get(/^\/admin\/api\/history$/, ({ url }) => ({ body: history.query(url.searchParams, store.get(), now()) }));
+  }
+
+  // --- Phase 1 C: rebalancing suggestions -----------------------------------
+  {
+    const { suggestMoves, DEFAULT_SUGGEST_OPTIONS } = require('./suggest');
+    /**
+     * Per-account daily rollups from A's history (CONTRACTS "Suggestions input").
+     * @param {Array<{ id: string }>} accounts
+     * @returns {import('./suggest').SuggestHistory | null}
+     */
+    const suggestionHistory = (accounts) => {
+      const history = orgHistory;
+      if (!history) return null;
+      const params = new URLSearchParams({ days: String(DEFAULT_SUGGEST_OPTIONS.lookbackDays) });
+      /** @type {import('./suggest').SuggestHistory} */
+      const result = {};
+      for (const account of accounts) {
+        params.set('accountId', account.id);
+        // An account first seen since the last tick has no history entry yet;
+        // suggestMoves() then uses today's tokens for it.
+        try {
+          result[account.id] = { days: history.query(params, store.get(), now()).days };
+        } catch (error) {
+          if (/** @type {any} */ (error).code !== 'not_found') throw error;
+        }
+      }
+      return result;
+    };
+    router.get(/^\/admin\/api\/suggestions$/, () => {
+      const { accounts, people } = overview();
+      return { body: suggestMoves({ accounts, people, history: suggestionHistory(accounts), options: { now: now() } }) };
+    });
   }
 
   return {

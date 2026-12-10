@@ -11,7 +11,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const { createCursorConversationRegistry } = require('../../src/org/cursorRegistry');
+const { createCursorConversationRegistry } = require('../../src/org/agentRoutes');
 const {
   CURSOR_CONVERSATIONS_PATH, createCursorLocalReporter, cursorReporterSettings, readLocalCursorConversations
 } = require('../../src/org/cursorLocal');

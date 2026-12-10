@@ -29,7 +29,9 @@ const APP_PATHS = [
   'src/agent',
   'src/shared',
   'src/org/agentDefaults.js',
+  'src/org/claudeDesktopLocal.js',
   'src/org/cursorLocal.js',
+  'src/org/localReporter.js',
   'src/org/store.js'
 ];
 

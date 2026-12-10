@@ -2,7 +2,7 @@
 'use strict';
 
 const { readJson, writeJsonAtomic } = require('../shared/config');
-const { ACCOUNT_WIDE_PROVIDERS, ORG_PROVIDER_CLIENTS, localConversationTokens, resolveDeviceOwner } = require('./observe');
+const { ACCOUNT_WIDE_PROVIDERS, ORG_PROVIDER_CLIENTS, claudeDesktopShares, localConversationTokens, resolveDeviceOwner } = require('./observe');
 const { percentIncrease, projectPrimary, timeOf, windowChanged } = require('./projection');
 const { ORG_PROVIDERS, OrgInputError, accountIdFor, parseAccountId } = require('./store');
 
@@ -39,7 +39,8 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
  *   capWindow: number | 'none' | null,
  *   days: Record<string, DayRollup>
  * }} AccountHistory
- * @typedef {{ dayKey: string, tokens: number, accountId: string }} TokenCursor
+ * @typedef {{ dayKey: string, tokens: number, accountId: string, desktop?: true }} TokenCursor
+ *   `desktop`: on `dayKey` the device's Claude tokens were recorded as per-account snapshots (D20)
  * @typedef {{
  *   version: 1,
  *   updatedAt: string,
@@ -116,7 +117,10 @@ function normalizeHistory(raw) {
     for (const [provider, cursor] of Object.entries(byProvider)) {
       if (!ORG_PROVIDERS.includes(/** @type {any} */ (provider)) || !cursor || !DATE_PATTERN.test(cursor.dayKey)
         || !parseAccountId(cursor.accountId)) continue;
-      (doc.cursors[deviceId] ||= {})[provider] = { dayKey: cursor.dayKey, tokens: nonNegative(cursor.tokens), accountId: cursor.accountId };
+      (doc.cursors[deviceId] ||= {})[provider] = {
+        dayKey: cursor.dayKey, tokens: nonNegative(cursor.tokens), accountId: cursor.accountId,
+        ...(cursor.desktop === true ? { desktop: /** @type {const} */ (true) } : {})
+      };
     }
   }
   return doc;
@@ -152,11 +156,14 @@ function addDays(date, days) {
  * `tokens` is the device's own usage: for account-wide providers (D19) its own
  * conversations, or null when it has not said which are its own. `reported` is
  * the whole-account total such a device saw, 0 for other providers.
+ * A device that lists its Claude desktop sessions (D20) gets one `snapshot`
+ * entry per Claude account instead: its cumulative tokens on that account today.
  * @param {any} device
  * @param {import('./observe').ConversationLookup} conversations
- * @returns {Array<{ provider: string, accountId: string, dayKey: string, tokens: number | null, reported: number }>}
+ * @param {import('./observe').ClaudeDesktopLookup} [claudeDesktop]
+ * @returns {Array<{ provider: string, accountId: string, dayKey: string, tokens: number | null, reported: number, snapshot?: true }>}
  */
-function deviceAccountTokens(device, conversations) {
+function deviceAccountTokens(device, conversations, claudeDesktop = () => null) {
   const dayKey = device?.periodWindows?.today?.key;
   if (typeof dayKey !== 'string' || !DATE_PATTERN.test(dayKey)) return [];
   const deviceTime = timeOf(device?.updatedAt) || 0;
@@ -170,13 +177,24 @@ function deviceAccountTokens(device, conversations) {
     if (!previous || rowTime > previous.rowTime) current.set(provider, { accountId: accountIdFor(provider, row.accountKey), rowTime });
   }
   const clients = (device?.periods?.today ?? device?.today)?.clients || {};
-  return [...current].map(([provider, { accountId }]) => {
+  const desktop = claudeDesktop(String(device?.deviceId || ''));
+  /** @type {ReturnType<typeof deviceAccountTokens>} */
+  const desktopEntries = [];
+  if (desktop) {
+    const loginAccountId = current.get('claude')?.accountId;
+    const loginKey = loginAccountId ? /** @type {{ accountKey: string }} */ (parseAccountId(loginAccountId)).accountKey : null;
+    current.delete('claude');
+    for (const [accountKey, tokens] of claudeDesktopShares(device, desktop, loginKey)) {
+      desktopEntries.push({ provider: 'claude', accountId: accountIdFor('claude', accountKey), dayKey, tokens, reported: 0, snapshot: true });
+    }
+  }
+  return [...[...current].map(([provider, { accountId }]) => {
     let clientTokens = 0;
     for (const client of ORG_PROVIDER_CLIENTS[provider] || []) clientTokens += nonNegative(clients[client]);
     if (!ACCOUNT_WIDE_PROVIDERS.has(provider)) return { provider, accountId, dayKey, tokens: clientTokens, reported: 0 };
     const localIds = conversations(String(device?.deviceId || ''));
     return { provider, accountId, dayKey, tokens: localIds ? localConversationTokens(device, localIds) : null, reported: clientTokens };
-  });
+  }), ...desktopEntries];
 }
 
 /** @param {Sample} a @param {Sample} b */
@@ -279,16 +297,39 @@ function createOrgHistory({ file, timeZone, logger = console }) {
    * on now. Device `today` counters are cumulative per device-day, so the sum
    * of deltas equals the max per device per day key, and a device that
    * switches accounts mid-day splits its day between them correctly.
+   *
+   * Claude on a device that lists its desktop sessions (D20) is recorded per
+   * account as the day's largest snapshot instead: its sessions belong to
+   * their accounts for good, and a session the hub learns about a minute late
+   * moves from the PC's home account to its own without being counted twice
+   * when both are the same account. Once a device-day is recorded that way, a
+   * tick without its desktop report (a restarted hub) records nothing for it
+   * rather than counting the whole day again through the running counter.
    * @param {any[]} devices @param {string} cutoff
    * @param {import('./observe').ConversationLookup} conversations
+   * @param {import('./observe').ClaudeDesktopLookup} claudeDesktop
    */
-  function recordTokens(devices, cutoff, conversations) {
+  function recordTokens(devices, cutoff, conversations, claudeDesktop) {
     let changed = false;
     for (const device of devices) {
       const deviceId = typeof device?.deviceId === 'string' ? device.deviceId : '';
       if (!deviceId) continue;
-      for (const { provider, accountId, dayKey, tokens, reported } of deviceAccountTokens(device, conversations)) {
+      for (const { provider, accountId, dayKey, tokens, reported, snapshot } of deviceAccountTokens(device, conversations, claudeDesktop)) {
         if (dayKey < cutoff) continue;
+        if (snapshot) {
+          const day = dayOf(accountOf(accountId), dayKey);
+          if ((tokens || 0) > (day.tokensByDevice[deviceId] || 0)) {
+            day.tokensByDevice[deviceId] = tokens || 0;
+            changed = true;
+          }
+          const mark = doc.cursors[deviceId]?.[provider];
+          if (!mark?.desktop || mark.dayKey !== dayKey) {
+            (doc.cursors[deviceId] ||= {})[provider] = { dayKey, tokens: 0, accountId, desktop: true };
+            changed = true;
+          }
+          continue;
+        }
+        if (doc.cursors[deviceId]?.[provider]?.desktop && doc.cursors[deviceId][provider].dayKey === dayKey) continue;
         if (reported > (doc.accounts[accountId]?.days[dayKey]?.reportedTokens || 0)) {
           dayOf(accountOf(accountId), dayKey).reportedTokens = reported;
           changed = true;
@@ -355,17 +396,18 @@ function createOrgHistory({ file, timeZone, logger = console }) {
    * file only when something changed.
    * @param {{
    *   at: number, devices: any[], accounts: Array<{ id: string, observed: any }>,
-   *   cursorConversations?: import('./observe').ConversationLookup
+   *   cursorConversations?: import('./observe').ConversationLookup,
+   *   claudeDesktop?: import('./observe').ClaudeDesktopLookup
    * }} input
    * @returns {boolean} whether anything changed
    */
-  function tick({ at, devices, accounts, cursorConversations = () => null }) {
+  function tick({ at, devices, accounts, cursorConversations = () => null, claudeDesktop = () => null }) {
     const cutoff = addDays(dates.of(at), -(RETENTION_DAYS - 1));
     let changed = prune(at, cutoff);
     for (const account of accounts) {
       if (parseAccountId(account.id) && recordReading(account.id, account.observed, at)) changed = true;
     }
-    if (recordTokens(devices, cutoff, cursorConversations)) changed = true;
+    if (recordTokens(devices, cutoff, cursorConversations, claudeDesktop)) changed = true;
     if (changed) {
       doc.updatedAt = new Date(at).toISOString();
       dirty = true;

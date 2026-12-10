@@ -19,6 +19,8 @@ const ACCOUNT_WIDE_PROVIDERS = new Set(['cursor']);
 /**
  * @typedef {(deviceId: string) => Set<string> | null} ConversationLookup
  *   the Cursor conversations a PC holds locally; null when it has not reported
+ * @typedef {(deviceId: string) => import('./agentRoutes').ClaudeDesktopReport | null} ClaudeDesktopLookup
+ *   the Claude account of each desktop-app session on a PC (D20); null when it has not reported
  * @typedef {{ kind?: string, label?: string, usedPercent?: number, resetsAt?: string | null }} LimitWindow
  * @typedef {{ usedPercent: number, resetsAt: string | null }} WindowReading
  */
@@ -67,17 +69,63 @@ function timeOf(value) {
  * @param {any} device @param {string} provider @param {number} now
  */
 function deviceProviderTokens(device, provider, now) {
-  if (dayEnded(device, now)) return 0;
-  // Stored hub records keep periods under `periods`; raw ingest payloads (and
-  // tests built from the wire example) carry them at the top level.
-  const today = device?.periods?.today ?? device?.today;
-  const clients = today?.clients || {};
+  return dayEnded(device, now) ? 0 : clientTokens(device, provider);
+}
+
+/**
+ * A device's cumulative counter for its current day, for one provider.
+ * @param {any} device @param {string} provider
+ */
+function clientTokens(device, provider) {
+  const clients = todayOf(device)?.clients || {};
   let total = 0;
-  for (const client of ORG_PROVIDER_CLIENTS[provider] || []) {
-    const value = clients[client];
-    if (typeof value === 'number' && Number.isFinite(value) && value > 0) total += value;
-  }
+  for (const client of ORG_PROVIDER_CLIENTS[provider] || []) total += positive(clients[client]);
   return total;
+}
+
+/**
+ * Stored hub records keep periods under `periods`; raw ingest payloads (and
+ * tests built from the wire example) carry them at the top level.
+ * @param {any} device
+ */
+function todayOf(device) {
+  return device?.periods?.today ?? device?.today;
+}
+
+/** @param {unknown} value */
+function positive(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/**
+ * D20: a device's Claude tokens for its current day, by the account each
+ * session ran under according to the desktop app. Usage the desktop app does
+ * not list (Claude Code run outside it) goes to `homeAccountKey`: the
+ * account of the PC's Claude Code login when it has one, else the account its
+ * desktop app used last. That account is listed even at 0, so the PC shows on
+ * it. Reads only session keys and token totals (D5).
+ * @param {any} device
+ * @param {import('./agentRoutes').ClaudeDesktopReport} report
+ * @param {string | null} loginAccountKey
+ * @returns {Map<string, number>} hashed account key → tokens
+ */
+function claudeDesktopShares(device, report, loginAccountKey) {
+  /** @type {Map<string, number>} */
+  const shares = new Map();
+  let listed = 0;
+  for (const [key, session] of Object.entries(todayOf(device)?.sessions || {})) {
+    if (!key.startsWith('claude:')) continue;
+    const accountKey = report.sessions.get(key.slice('claude:'.length));
+    const tokens = positive(session?.totalTokens);
+    if (!accountKey || !tokens) continue;
+    shares.set(accountKey, (shares.get(accountKey) || 0) + tokens);
+    listed += tokens;
+  }
+  const homeAccountKey = loginAccountKey || report.currentAccountKey;
+  if (homeAccountKey) {
+    shares.set(homeAccountKey, (shares.get(homeAccountKey) || 0) + Math.max(0, clientTokens(device, 'claude') - listed));
+  }
+  return shares;
 }
 
 /** @param {any} device @param {number} now */
@@ -94,7 +142,7 @@ function dayEnded(device, now) {
  * @param {any} device @param {Set<string>} localIds @param {Set<string>} [claimed]
  */
 function localConversationTokens(device, localIds, claimed = new Set()) {
-  const sessions = (device?.periods?.today ?? device?.today)?.sessions;
+  const sessions = todayOf(device)?.sessions;
   if (!sessions || typeof sessions !== 'object') return 0;
   let total = 0;
   for (const [key, session] of Object.entries(sessions)) {
@@ -145,13 +193,16 @@ function resolveDeviceOwner(deviceId, doc) {
 /**
  * Builds the live overview (docs/org/CONTRACTS.md "Overview shape") from hub
  * device records and the org document. Pure: no I/O, no clock reads.
- * It reads session keys and token totals for Cursor attribution (D19), never
- * projects or titles (D5).
+ * It reads session keys and token totals for Cursor (D19) and Claude desktop
+ * (D20) attribution, never projects or titles (D5).
  * @param {any[]} devices records from hub.getDevices()
  * @param {import('./store').OrgDocument} doc
- * @param {{ now: number, staleAfterMs: number, cursorConversations?: ConversationLookup }} options
+ * @param {{
+ *   now: number, staleAfterMs: number,
+ *   cursorConversations?: ConversationLookup, claudeDesktop?: ClaudeDesktopLookup
+ * }} options
  */
-function buildOverview(devices, doc, { now, staleAfterMs, cursorConversations = () => null }) {
+function buildOverview(devices, doc, { now, staleAfterMs, cursorConversations = () => null, claudeDesktop = () => null }) {
   /** @type {Map<string, any>} */
   const accounts = new Map();
   const unassignedDevices = [];
@@ -205,14 +256,33 @@ function buildOverview(devices, doc, { now, staleAfterMs, cursorConversations = 
       if (!previous || rowTime > previous.rowTime) current.set(provider, { id, row, rowTime });
     }
 
-    let deviceTokens = 0;
+    /** @type {Array<{ id: string, own: number | null, ambiguous: boolean }>} */
+    const shares = [];
+    const desktop = claudeDesktop(deviceId);
     for (const [provider, { id }] of current) {
+      // D20: a PC that lists its desktop sessions is credited per session below.
+      if (provider === 'claude' && desktop) continue;
       const entry = accounts.get(id);
       const own = deviceOwnTokens(device, provider, now, cursorConversations, entry.claimed);
       if (ACCOUNT_WIDE_PROVIDERS.has(provider)) {
         entry.reportedTokens = Math.max(entry.reportedTokens, deviceProviderTokens(device, provider, now));
         if (own === null) entry.unreported.add(deviceId);
       }
+      shares.push({ id, own, ambiguous: (seenPerProvider.get(provider) || 0) > 1 });
+    }
+    if (desktop) {
+      const ended = dayEnded(device, now);
+      for (const [accountKey, tokens] of claudeDesktopShares(device, desktop, current.get('claude')?.row.accountKey || null)) {
+        const id = accountIdFor('claude', accountKey);
+        accountEntry(id, 'claude', accountKey).devices.add(deviceId);
+        deviceAccountIds.push(id);
+        shares.push({ id, own: ended ? 0 : tokens, ambiguous: false });
+      }
+    }
+
+    let deviceTokens = 0;
+    for (const { id, own, ambiguous } of shares) {
+      const entry = accounts.get(id);
       const tokens = own ?? 0;
       deviceTokens += tokens;
       entry.todayTokens += tokens;
@@ -224,7 +294,7 @@ function buildOverview(devices, doc, { now, staleAfterMs, cursorConversations = 
       person.todayTokens += tokens;
       // Their own share is unknown, not zero: it sits in the unmatched row.
       if (own === null) person.unreported = true;
-      if ((seenPerProvider.get(provider) || 0) > 1) person.ambiguous = true;
+      if (ambiguous) person.ambiguous = true;
       entry.people.set(personKey, person);
     }
 
@@ -310,6 +380,7 @@ function buildOverview(devices, doc, { now, staleAfterMs, cursorConversations = 
 }
 
 module.exports = {
-  ACCOUNT_WIDE_PROVIDERS, ORG_PROVIDER_CLIENTS, buildOverview, deviceOwnTokens, deviceProviderTokens, localConversationTokens,
+  ACCOUNT_WIDE_PROVIDERS, ORG_PROVIDER_CLIENTS, buildOverview, claudeDesktopShares, clientTokens, deviceOwnTokens,
+  deviceProviderTokens, localConversationTokens,
   primaryWindow, resolveDeviceOwner, sessionWindow
 };

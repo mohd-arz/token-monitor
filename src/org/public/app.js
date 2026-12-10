@@ -304,7 +304,12 @@
     const projection = C.projectionOf(account, now());
     const name = C.PRIMARY_NAMES[account.provider] || 'Limit';
     if (!primary) {
-      return h('div.meter-block', h('div.meter-head', h('span.meter-name', name), h('span.muted', 'no reading yet')),
+      // D20: PCs that use only the Claude desktop app say which account they
+      // are on but cannot read its limits.
+      const hint = account.provider === 'claude'
+        ? 'No PC on this account has a Claude Code login to read its limits. Add a Central limit source on the account page, or sign in to Claude Code once on one PC that uses this account.'
+        : undefined;
+      return h('div.meter-block', h('div.meter-head', h('span.meter-name', name), h('span.muted', { title: hint }, 'no reading yet')),
         h('div.meter.empty', h('div.fill')));
     }
     const used = Math.min(100, Math.max(0, primary.usedPercent));
@@ -759,7 +764,9 @@
       ? h('p.small', h('span.badge.risk-ok', 'Configured'),
         status.lastOkAt ? h('span.muted', ` last good poll ${C.fmtRelative(C.timeOf(status.lastOkAt), now())}`) : h('span.muted', ' not polled yet'),
         status.lastError ? h('span.error-text', ` · last error: ${typeof status.lastError === 'string' ? status.lastError : status.lastError.message || 'unknown'}`) : null)
-      : h('p.small.muted', 'Not configured. PCs on this login report its limits.');
+      : h('p.small.muted', account.provider === 'claude'
+        ? 'Not configured. A PC on this account that is signed in to Claude Code reports its limits; PCs that use only the Claude desktop app cannot, so add a source here if none is.'
+        : 'Not configured. PCs on this login report its limits.');
 
     const form = h('form', {
       oninput: () => markDirty(panel, secret.value.length > 0),

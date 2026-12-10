@@ -10,9 +10,8 @@
 // nothing else, to the org hub, which then credits each conversation to the
 // PC it came from (docs/org/DECISIONS.md D19).
 
-const fs = require('node:fs');
-const path = require('node:path');
 const { cursorDesktopStateCandidates } = require('../shared/providers/cursor/desktopState');
+const { createLocalReporter, reporterSettings } = require('./localReporter');
 
 const CURSOR_CONVERSATIONS_PATH = '/org/agent/cursor-conversations';
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -100,9 +99,7 @@ function loadSqlite() {
 }
 
 /**
- * Sends this PC's Cursor conversation ids to the hub: every `intervalMs` when
- * they changed, and at least every `heartbeatMs` so a restarted hub (which
- * keeps them in memory) learns them again.
+ * Sends this PC's Cursor conversation ids to the hub (see createLocalReporter).
  * @param {{
  *   hubUrl: string, secret: string, deviceId: string,
  *   read?: () => string[] | null,
@@ -113,91 +110,23 @@ function loadSqlite() {
  *   logger?: { log: (line: string) => void }
  * }} options
  */
-function createCursorLocalReporter({
-  hubUrl, secret, deviceId, read = () => readLocalCursorConversations(), fetchImpl = fetch,
-  now = () => Date.now(), intervalMs = 60_000, heartbeatMs = 5 * 60_000, logger = { log() {} }
-}) {
-  const url = `${String(hubUrl).replace(/\/+$/, '')}${CURSOR_CONVERSATIONS_PATH}`;
-  /** @type {string | null} */
-  let lastSent = null;
-  let lastSentAt = 0;
-  /** @type {string[] | null} */
-  let lastRead = null;
-  let lastProblem = '';
-  /** @type {NodeJS.Timeout | null} */
-  let timer = null;
-
-  /**
-   * Logs a problem once until it changes, so an offline hub cannot fill the log.
-   * @param {string} problem '' when reporting works again
-   */
-  function report(problem) {
-    if (problem === lastProblem) return;
-    lastProblem = problem;
-    logger.log(problem ? `[cursor-local] ${problem}` : '[cursor-local] reporting to the hub again');
-  }
-
-  async function tick() {
-    let ids;
-    try { ids = read(); } catch (error) { ids = null; report(`could not read Cursor conversations: ${/** @type {Error} */ (error).message}`); }
-    if (ids) lastRead = ids;
-    if (!lastRead) return false;
-    const payload = JSON.stringify({ deviceId, conversationIds: lastRead });
-    if (payload === lastSent && now() - lastSentAt < heartbeatMs) return false;
-    try {
-      const response = await fetchImpl(url, {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json', ...(secret ? { authorization: `Bearer ${secret}` } : {}) },
-        body: payload,
-        signal: AbortSignal.timeout(10_000)
-      });
-      if (!response.ok) {
-        // 404: a hub from before this endpoint; it will accept once updated.
-        report(`hub answered ${response.status}`);
-        return false;
-      }
-      lastSent = payload;
-      lastSentAt = now();
-      report('');
-      return true;
-    } catch (error) {
-      report(`could not reach the hub: ${/** @type {Error} */ (error).message}`);
-      return false;
-    }
-  }
-
-  return {
-    tick,
-    start() {
-      if (timer) return;
-      const run = () => { tick().catch(() => {}); };
-      run();
-      timer = setInterval(run, intervalMs);
-      timer.unref?.();
-    },
-    stop() {
-      if (timer) clearInterval(timer);
-      timer = null;
-    }
-  };
+function createCursorLocalReporter({ read = () => readLocalCursorConversations(), ...options }) {
+  return createLocalReporter({
+    ...options,
+    route: CURSOR_CONVERSATIONS_PATH,
+    tag: 'cursor-local',
+    what: 'Cursor conversations',
+    read,
+    body: (conversationIds) => ({ conversationIds })
+  });
 }
 
 /**
- * The agent's own settings, read the way the agent reads them: `app/.env`
- * (Windows installs) under the process environment (the macOS LaunchAgent).
  * Null when this PC does not track Cursor or has no hub to report to.
  * @param {string} appDir @param {NodeJS.ProcessEnv} [env]
  */
 function cursorReporterSettings(appDir, env = process.env) {
-  /** @type {Record<string, string>} */
-  let fileEnv = {};
-  try { fileEnv = require('dotenv').parse(fs.readFileSync(path.join(appDir, '.env'))); } catch (_) { /* no .env */ }
-  const merged = { ...fileEnv, ...env };
-  const clients = String(merged.TOKEN_MONITOR_CLIENTS || '').split(',').map((c) => c.trim().toLowerCase());
-  const hubUrl = String(merged.TOKEN_MONITOR_HUB_URL || '').trim();
-  const deviceId = String(merged.TOKEN_MONITOR_DEVICE_ID || '').trim();
-  if (!clients.includes('cursor') || !hubUrl || !deviceId) return null;
-  return { hubUrl, deviceId, secret: String(merged.TOKEN_MONITOR_SECRET || '').trim() };
+  return reporterSettings('cursor', appDir, env);
 }
 
 /**

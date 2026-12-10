@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { createRotatingLog, startCursorReporter } = require('../../installers/shared/launcher');
+const { createRotatingLog, startLocalReporters } = require('../../installers/shared/launcher');
 const { writeTarGz } = require('../../installers/lib/tar');
 
 function tempDir(t) {
@@ -60,21 +60,25 @@ test('the macOS package archive keeps modes and long paths', { skip: !fs.existsS
   assert.match(listing.stdout, new RegExp(`-rwxr-xr-x .* Pkg/payload/app/node_modules/@scope/${'x'.repeat(60)}/bin/tool`));
 });
 
-test('the launcher keeps the agent running when the app has no Cursor reporter', (t) => {
+test('the launcher keeps the agent running when the app has no org reporters', (t) => {
   const appDir = tempDir(t);
   const lines = [];
-  assert.equal(startCursorReporter(appDir, (line) => lines.push(line)), null);
-  assert.equal(lines.length, 1);
+  const reporters = startLocalReporters(appDir, (line) => lines.push(line));
+  assert.equal(lines.length, 2);
   assert.match(lines[0], /^\[launcher\] Cursor conversation reporter not started: /);
+  assert.match(lines[1], /^\[launcher\] Claude desktop session reporter not started: /);
+  reporters.stop();
 });
 
-test('the launcher starts no reporter on a PC that does not track Cursor', (t) => {
+test('the launcher starts no reporter on a PC that tracks neither Claude nor Cursor', (t) => {
   const appDir = tempDir(t);
-  fs.writeFileSync(path.join(appDir, '.env'), 'TOKEN_MONITOR_CLIENTS=claude\nTOKEN_MONITOR_HUB_URL=http://hub\nTOKEN_MONITOR_DEVICE_ID=a@PC\n');
+  fs.writeFileSync(path.join(appDir, '.env'), 'TOKEN_MONITOR_CLIENTS=codex\nTOKEN_MONITOR_HUB_URL=http://hub\nTOKEN_MONITOR_DEVICE_ID=a@PC\n');
   fs.mkdirSync(path.join(appDir, 'src', 'org'), { recursive: true });
-  const real = path.join(__dirname, '..', '..', 'src', 'org', 'cursorLocal.js');
-  fs.writeFileSync(path.join(appDir, 'src', 'org', 'cursorLocal.js'), `module.exports = require(${JSON.stringify(real)});\n`);
+  for (const file of ['cursorLocal.js', 'claudeDesktopLocal.js']) {
+    const real = path.join(__dirname, '..', '..', 'src', 'org', file);
+    fs.writeFileSync(path.join(appDir, 'src', 'org', file), `module.exports = require(${JSON.stringify(real)});\n`);
+  }
   const lines = [];
-  assert.equal(startCursorReporter(appDir, (line) => lines.push(line)), null);
+  startLocalReporters(appDir, (line) => lines.push(line)).stop();
   assert.deepEqual(lines, []);
 });

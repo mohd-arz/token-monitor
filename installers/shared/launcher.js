@@ -2,8 +2,9 @@
 'use strict';
 
 // Runs the agent with its output in a size-capped log, and next to it the
-// Cursor conversation reporter (src/org/cursorLocal.js, D19). Shipped next to
-// app/ in both installers:
+// org reporters: Cursor conversations (src/org/cursorLocal.js, D19) and Claude
+// desktop-app session accounts (src/org/claudeDesktopLocal.js, D20). Shipped
+// next to app/ in both installers:
 //   node launcher.js <app dir> <log file>
 // The agent prints a line per upload, so an unattended PC would otherwise
 // grow its log without bound. The OS keeps this process alive (the Windows
@@ -44,20 +45,29 @@ function createRotatingLog(file, maxBytes = MAX_LOG_BYTES) {
   };
 }
 
+const REPORTERS = [
+  { name: 'Cursor conversation reporter', file: 'cursorLocal.js', start: 'startCursorReporter' },
+  { name: 'Claude desktop session reporter', file: 'claudeDesktopLocal.js', start: 'startClaudeDesktopReporter' }
+];
+
 /**
- * A failure here must never stop the agent: an app folder from before D19 has
- * no reporter, and a broken one only costs Cursor attribution.
+ * Starts every org reporter the app folder has. A failure here must never stop
+ * the agent: a broken or missing reporter only costs that attribution.
  * @param {string} appDir @param {(line: string) => void} writeLine
- * @returns {{ stop: () => void } | null}
+ * @returns {{ stop: () => void }}
  */
-function startCursorReporter(appDir, writeLine) {
-  try {
-    const { startCursorReporter: start } = require(path.join(appDir, 'src', 'org', 'cursorLocal.js'));
-    return start({ appDir, logger: { log: writeLine } });
-  } catch (error) {
-    writeLine(`[launcher] Cursor conversation reporter not started: ${/** @type {Error} */ (error).message}`);
-    return null;
+function startLocalReporters(appDir, writeLine) {
+  /** @type {Array<{ stop: () => void }>} */
+  const running = [];
+  for (const { name, file, start } of REPORTERS) {
+    try {
+      const reporter = require(path.join(appDir, 'src', 'org', file))[start]({ appDir, logger: { log: writeLine } });
+      if (reporter) running.push(reporter);
+    } catch (error) {
+      writeLine(`[launcher] ${name} not started: ${/** @type {Error} */ (error).message}`);
+    }
   }
+  return { stop: () => { for (const reporter of running) reporter.stop(); } };
 }
 
 /** @param {string} appDir @param {string} logFile */
@@ -68,20 +78,20 @@ function runAgent(appDir, logFile) {
   const child = spawn(process.execPath, [path.join('src', 'agent', 'agent.js')], {
     cwd: appDir, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true
   });
-  const reporter = startCursorReporter(appDir, (line) => log.write(`${stamp()} ${line}\n`));
+  const reporters = startLocalReporters(appDir, (line) => log.write(`${stamp()} ${line}\n`));
   child.stdout.on('data', (chunk) => log.write(chunk));
   child.stderr.on('data', (chunk) => log.write(chunk));
   for (const signal of /** @type {NodeJS.Signals[]} */ (['SIGTERM', 'SIGINT', 'SIGHUP'])) {
     process.on(signal, () => child.kill(signal));
   }
   child.on('error', (error) => {
-    reporter?.stop();
+    reporters.stop();
     log.write(`${stamp()} [launcher] could not start the agent: ${error.message}\n`);
     log.close();
     process.exit(1);
   });
   child.on('exit', (code, signal) => {
-    reporter?.stop();
+    reporters.stop();
     log.write(`${stamp()} [launcher] agent exited (code ${code}, signal ${signal})\n`);
     log.close();
     process.exit(code ?? 1);
@@ -97,4 +107,4 @@ if (require.main === module) {
   runAgent(path.resolve(appDir), path.resolve(logFile));
 }
 
-module.exports = { MAX_LOG_BYTES, createRotatingLog, startCursorReporter };
+module.exports = { MAX_LOG_BYTES, createRotatingLog, startLocalReporters };

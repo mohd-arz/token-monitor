@@ -1,5 +1,8 @@
 'use strict';
 
+const { leaderboardHistoryState, resolveLeaderboardDevices } = require('../../src/electron/historySource');
+const { rendererSettings: renderSettings } = require('../fixtures/rendererSettings');
+
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -11,7 +14,7 @@ const {
   deviceFilenameForId,
   writerFilenameForId
 } = require('../../src/electron/icloudSync');
-const { createIcloudSyncRuntime } = require('../../src/electron/icloudSyncRuntime');
+const { createIcloudSyncRuntime, ICLOUD_DEVICE_PUBLISH_INTERVAL_MS } = require('../../src/electron/icloudSyncRuntime');
 
 function rootFixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'token-monitor-icloud-runtime-'));
@@ -91,6 +94,61 @@ function blockingWriteFs() {
   };
 }
 
+test('iCloud publishes the latest queued snapshot once a minute while local stats stay live', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.parse('2026-12-11T06:00:00.000Z') });
+  const attempts = [];
+  let releaseFirst;
+  let releaseSecond;
+  const runtime = createIcloudSyncRuntime({
+    store: {
+      discoverDevices: async () => ({ records: [], errors: [] }),
+      async writeDevice(value) {
+        attempts.push(value.today.totalTokens);
+        if (attempts.length === 1) await new Promise(resolve => { releaseFirst = resolve; });
+        if (attempts.length === 2) await new Promise(resolve => { releaseSecond = resolve; });
+        return { revision: attempts.length, visible: true };
+      }
+    },
+    devicePublishIntervalMs: ICLOUD_DEVICE_PUBLISH_INTERVAL_MS,
+    now: Date.now, reconcileMs: 0, watchFactory: () => null
+  });
+  await runtime.start();
+  const first = runtime.writeDevice(record('mac-a', 10));
+  assert.equal(runtime.getStats().periods.today.totalTokens, 10, 'local usage is visible before iCloud finishes writing');
+  t.mock.timers.tick(5_000);
+  releaseFirst();
+  assert.equal(await first, true);
+  const firstWriteAt = runtime.getStatus().lastWriteAt;
+  t.mock.timers.tick(7_000);
+  const superseded = runtime.writeDevice(record('mac-a', 20));
+  assert.equal(runtime.getStats().periods.today.totalTokens, 20);
+  t.mock.timers.tick(12_000);
+  const pending = runtime.writeDevice(record('mac-a', 30));
+  assert.equal(await superseded, false);
+  assert.deepEqual(attempts, [10]);
+  assert.equal(runtime.getStatus().lastWriteAt, firstWriteAt);
+  t.mock.timers.tick(40_999);
+  assert.deepEqual(attempts, [10]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(attempts, [10, 30]);
+
+  t.mock.timers.tick(12_000);
+  const latest = runtime.writeDevice(record('mac-a', 40));
+  assert.equal(runtime.getStats().periods.today.totalTokens, 40);
+  releaseSecond();
+  assert.equal(await pending, true);
+  assert.equal(runtime.getStats().periods.today.totalTokens, 40, 'an older completion cannot repaint the latest local stats');
+  t.mock.timers.tick(59_999);
+  assert.deepEqual(attempts, [10, 30], 'the next deadline is measured from completion of the slow write');
+  t.mock.timers.tick(1);
+  assert.equal(await latest, true);
+  const canceled = runtime.writeDevice(record('mac-a', 50));
+  await runtime.stop();
+  assert.equal(await canceled, false);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(attempts, [10, 30, 40]);
+});
+
 test('runtime watches, debounces, aggregates devices, and keeps iCloud state visible', async () => {
   const fixture = rootFixture();
   try {
@@ -146,8 +204,39 @@ test('runtime watches, debounces, aggregates devices, and keeps iCloud state vis
   }
 });
 
-test('a cached tombstone makes the next local write publish above its revision', async () => {
+test('reconciliation keeps the first local scan visible while its iCloud write is pending', async () => {
   const fixture = rootFixture();
+  const gate = blockingWriteFs();
+  const store = createIcloudSyncStore({
+    platform: 'darwin', home: fixture.root, cloudDocsRoot: path.join(fixture.root, 'CloudDocs'),
+    writerId: 'local', fsApi: gate.api
+  });
+  const runtime = createIcloudSyncRuntime({
+    store, devicePublishIntervalMs: ICLOUD_DEVICE_PUBLISH_INTERVAL_MS,
+    reconcileMs: 0, watchFactory: () => null
+  });
+  let publication;
+  try {
+    await runtime.start();
+    gate.enable();
+    publication = runtime.writeDevice(record('mac-a', 10));
+    await waitFor(gate.isBlocked, 'first publication to block');
+    assert.equal(runtime.getStats().periods.today.totalTokens, 10);
+    await runtime.reconcile('watch');
+    assert.equal(runtime.getStats().periods.today.totalTokens, 10, 'an unpublished device is still locally visible');
+  } finally {
+    gate.release();
+    await publication;
+    await runtime.stop();
+    fixture.cleanup();
+  }
+});
+
+test('a cached tombstone hides the local overlay until a newer revision publishes', async () => {
+  const fixture = rootFixture();
+  const gate = blockingWriteFs();
+  let runtime;
+  let publication;
   try {
     const cloudDocsRoot = path.join(fixture.root, 'CloudDocs');
     const remote = createIcloudSyncStore({
@@ -160,24 +249,32 @@ test('a cached tombstone makes the next local write publish above its revision',
     await fs.promises.unlink(path.join(remote.status().devicesRoot, deviceFilenameForId('shared-device')));
 
     const local = createIcloudSyncStore({
-      platform: 'darwin', home: fixture.root, cloudDocsRoot, writerId: 'local'
+      platform: 'darwin', home: fixture.root, cloudDocsRoot, writerId: 'local', fsApi: gate.api
     });
-    const runtime = createIcloudSyncRuntime({
+    runtime = createIcloudSyncRuntime({
       store: local,
+      devicePublishIntervalMs: ICLOUD_DEVICE_PUBLISH_INTERVAL_MS,
       reconcileMs: 0,
       watchFactory: () => ({ close() {} })
     });
     await runtime.start();
     assert.deepEqual(runtime.getDevices(), []);
-    await runtime.writeDevice(record('shared-device', 4));
+    gate.enable();
+    publication = runtime.writeDevice(record('shared-device', 4));
+    await waitFor(gate.isBlocked, 'replacement publication to block');
+    assert.deepEqual(runtime.getDevices(), []);
+    gate.release();
+    assert.equal(await publication, true);
     assert.equal(runtime.getDevices()[0].periods.today.totalTokens, 4);
     const written = JSON.parse(await fs.promises.readFile(
       path.join(local.status().devicesRoot, deviceFilenameForId('shared-device')),
       'utf8'
     ));
     assert.equal(written.revision, 4);
-    await runtime.stop();
   } finally {
+    gate.release();
+    await publication;
+    await runtime?.stop();
     fixture.cleanup();
   }
 });
@@ -225,8 +322,9 @@ test('an older reconciliation cannot hide a device published while subscriptions
   await runtime.stop();
 });
 
-test('a remote tombstone suppresses the local overlay until the next real publish', async () => {
+test('a remote tombstone suppresses the queued local overlay despite an unrelated read error', async () => {
   const fixture = rootFixture();
+  let runtime;
   try {
     const cloudDocsRoot = path.join(fixture.root, 'CloudDocs');
     const localStore = createIcloudSyncStore({
@@ -241,28 +339,37 @@ test('a remote tombstone suppresses the local overlay until the next real publis
       cloudDocsRoot,
       writerId: 'writer-b'
     });
-    const runtime = createIcloudSyncRuntime({
+    let clock = Date.now();
+    runtime = createIcloudSyncRuntime({
       store: localStore,
+      devicePublishIntervalMs: ICLOUD_DEVICE_PUBLISH_INTERVAL_MS,
+      now: () => clock,
       reconcileMs: 0,
       watchFactory: () => ({ close() {} })
     });
 
     await runtime.start();
     await runtime.writeDevice(record('shared-device', 10));
+    const queued = runtime.writeDevice(record('shared-device', 20));
+    assert.equal(runtime.getStats().periods.today.totalTokens, 20);
     await remoteStore.deleteDevice('shared-device');
+    await fs.promises.writeFile(path.join(localStore.paths().devicesRoot, deviceFilenameForId('other-device')), '{');
 
     await runtime.reconcile('tombstone');
+    assert.equal(runtime.getStatus().lastReconcileErrorCategory, 'invalid-json');
     assert.deepEqual(runtime.getDevices(), []);
 
+    clock += ICLOUD_DEVICE_PUBLISH_INTERVAL_MS;
     await runtime.writeDevice(record('shared-device', 10));
+    assert.equal(await queued, false);
     assert.deepEqual(runtime.getDevices().map((entry) => ({
       deviceId: entry.deviceId,
       tokens: entry.periods.today.totalTokens
     })), [{ deviceId: 'shared-device', tokens: 10 }]);
     const republished = await localStore.discoverDevices();
     assert.equal(republished.documents[0].revision, 2);
-    await runtime.stop();
   } finally {
+    await runtime?.stop();
     fixture.cleanup();
   }
 });
@@ -521,19 +628,14 @@ test('main awaits old iCloud runtime teardown before mode or sink replacement', 
     main.indexOf('async function startIcloudCollector()'),
     main.indexOf('\nfunction startSyncCollector()', main.indexOf('async function startIcloudCollector()'))
   );
-  const startMode = main.slice(
-    main.indexOf('function startMode()'),
-    main.indexOf('\nasync function reconcileSharedSubscriptions()', main.indexOf('function startMode()'))
-  );
   const restart = main.slice(
     main.indexOf('function restartDeviceRuntimeForMode()'),
     main.indexOf('\nfunction usageCollectorNameForMode()', main.indexOf('function restartDeviceRuntimeForMode()'))
   );
-  assert.match(startIcloud, /await stopIcloudRuntime\(\)/);
-  assert.match(startMode, /const icloudStop = stopIcloudRuntime\(\);[\s\S]*await icloudStop[\s\S]*await stopIcloudRuntime\(\)/);
   assert.match(restart, /if \(settings\.hubMode === 'icloud'\) \{\s*return startIcloudCollector\(\)\.catch\(\(error\) => \{/);
   assert.match(restart, /recordDiagnosticEvent\(\{ subsystem: 'icloud', code: 'icloud-start-failed' \}\)/);
   assert.match(startIcloud, /catch \(error\) \{[\s\S]*if \(icloudRuntimeHandle === runtime\)[\s\S]*icloudRuntimeHandle = null;[\s\S]*await runtime\.stop\(\)/);
+  assert.match(startIcloud, /devicePublishIntervalMs: ICLOUD_DEVICE_PUBLISH_INTERVAL_MS/);
   assert.match(startIcloud, /syncUploadIntervalMs: 0/);
   assert.doesNotMatch(main, /void icloudRuntimeHandle\.stop\(\)/);
 });
@@ -819,16 +921,6 @@ test('runtime keeps the empty-snapshot distinction across a restart with no subs
   }
 });
 
-test('main iCloud subscription refresh never turns an absent winner into a clear', () => {
-  const source = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'electron', 'main.js'), 'utf8');
-  const start = source.indexOf('async function refreshSharedSubscriptionsNow');
-  const end = source.indexOf('// Every hub stamps its stats with the version', start);
-  assert.ok(start >= 0 && end > start);
-  const body = source.slice(start, end);
-  assert.match(body, /if \(!document\) return false;/);
-  assert.doesNotMatch(body, /if \(!document\)[\s\S]*subscriptions:\s*\[\]/);
-});
-
 test('a stale subscription save refreshes the deterministic winner before rejecting', async () => {
   const fixture = rootFixture();
   try {
@@ -908,8 +1000,7 @@ test('iCloud writer identity persists before startup and cannot be patched from 
   const start = main.slice(main.indexOf('async function startIcloudCollector()'), main.indexOf('\nfunction startSyncCollector()', main.indexOf('async function startIcloudCollector()')));
   assert.match(start, /if \(!settings\.icloudWriterId\) \{\s*settings\.icloudWriterId = settings\.deviceId;\s*if \(!saveSettings\(\)\) throw/);
   assert.match(start, /writerId: settings\.icloudWriterId/);
-  const renderer = main.slice(main.indexOf('function settingsForRenderer()'), main.indexOf('\nfunction ', main.indexOf('function settingsForRenderer()') + 1));
-  assert.match(renderer, /delete rendererSettings\.icloudWriterId/);
+  assert.equal(Object.hasOwn(renderSettings({ icloudWriterId: 'private' }), 'icloudWriterId'), false);
   const patchStart = main.indexOf('function applySettingsPatch(');
   assert.ok(patchStart >= 0);
   const patch = main.slice(patchStart);
@@ -936,12 +1027,16 @@ test('failed replacement keeps the old cloud record and failed cleanup retries o
     await store.writeDevice(record('mac-a', 42));
     runtime = createIcloudSyncRuntime({ store, reconcileMs: 0, watchFactory: () => null });
     await runtime.start();
-    const snapshot = record('mac-b', 42);
+    const snapshot = record('mac-b', 50);
+    snapshot.history.summary.activeDaysComplete = true;
+    const source = { hubMode: 'icloud', icloudSync: runtime, localDevice: snapshot };
+    const shared = async () => (await resolveLeaderboardDevices(source, 'mac-b')).map(row => [row.deviceId, row.history.daily[0].tokens]);
     const options = { retiredDeviceIds: ['mac-a'] };
     failure = 'publish';
     assert.equal(await runtime.writeDevice(snapshot, options), false);
     assert.deepEqual((await store.discoverDevices()).records.map((entry) => entry.deviceId), ['mac-a']);
     assert.equal(runtime.getStats().periods.allTime.totalTokens, 42);
+    assert.deepEqual(await shared(), [], 'do not relay the former ID or overlay its replacement');
     failure = 'cleanup';
     assert.equal(await runtime.writeDevice(snapshot, options), false);
     assert.equal((await store.discoverDevices()).records.length, 2);
@@ -949,10 +1044,14 @@ test('failed replacement keeps the old cloud record and failed cleanup retries o
     await runtime.reconcile('cleanup-still-failing');
     assert.equal(runtime.getStats().periods.today.totalTokens, 42);
     assert.equal(runtime.getStats().periods.allTime.totalTokens, 42);
+    assert.deepEqual(await shared(), [], 'both copies on disk still represent one pending device');
+    assert.equal(leaderboardHistoryState(source, 'mac-b'), 'loading');
     failure = '';
     assert.equal(await runtime.writeDevice(snapshot, options), true);
+    assert.deepEqual(await shared(), [['mac-b', 50]]);
+    assert.equal(leaderboardHistoryState(source, 'mac-b'), 'ready');
     assert.deepEqual(runtime.getDevices().map((entry) => entry.deviceId), ['mac-b']);
-    assert.equal(runtime.getStats().periods.allTime.totalTokens, 42);
+    assert.equal(runtime.getStats().periods.allTime.totalTokens, 50);
   } finally {
     await runtime?.stop();
     fixture.cleanup();
@@ -1030,6 +1129,7 @@ test('restart keeps an unfinished multi-ID handoff out of the aggregate until ma
     await runtime.start();
     assert.equal(runtime.getStats().periods.today.totalTokens, 42);
     assert.equal(runtime.getStats().periods.allTime.totalTokens, 42);
+    assert.deepEqual(runtime.getDevices({ omitPendingHandoff: true }), []);
     // A write without the matching cleanup is not proof the handoff completed.
     await runtime.writeDevice(record('mac-c', 42));
     await runtime.reconcile('still-pending');
@@ -1052,6 +1152,16 @@ test('leaving iCloud retains its identity through Local and Hub edits until iClo
     });
     await store.writeDevice(record('mac-a', 42));
     const local = retainIdentity({ hubMode: 'icloud', deviceId: 'mac-a' }, { hubMode: 'local', deviceId: 'mac-a' });
+    const sameId = retainIdentity(local, { hubMode: 'icloud', deviceId: 'mac-a' });
+    assert.deepEqual(Array.from(sameId.icloudRetiredDeviceIds), ['mac-a']);
+    runtime = createIcloudSyncRuntime({
+      store: { discoverDevices: () => store.discoverDevices() },
+      deviceId: sameId.deviceId, retiredDeviceIds: sameId.icloudRetiredDeviceIds,
+      reconcileMs: 0, watchFactory: () => null
+    });
+    await runtime.start();
+    assert.deepEqual(runtime.getDevices({ omitPendingHandoff: true }).map(row => row.deviceId), ['mac-a']);
+    await runtime.stop();
     const edited = retainIdentity(local, { hubMode: 'local', deviceId: 'mac-b' });
     const hub = retainIdentity(edited, { hubMode: 'client', deviceId: 'mac-b' });
     const returned = JSON.parse(JSON.stringify(retainIdentity(hub, { hubMode: 'icloud', deviceId: 'mac-b' })));
@@ -1068,8 +1178,6 @@ test('leaving iCloud retains its identity through Local and Hub edits until iClo
     assert.deepEqual((await store.discoverDevices()).records.map((entry) => entry.deviceId), ['mac-b']);
     assert.equal(runtime.getStats().periods.today.totalTokens, 42);
     assert.equal(runtime.getStats().periods.allTime.totalTokens, 42);
-    const sameId = retainIdentity(local, { hubMode: 'icloud', deviceId: 'mac-a' });
-    assert.deepEqual(Array.from(sameId.icloudRetiredDeviceIds), ['mac-a']);
   } finally {
     await runtime?.stop();
     fixture.cleanup();

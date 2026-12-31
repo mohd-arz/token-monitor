@@ -24,6 +24,10 @@ const { fork } = require('node:child_process');
 const { EventEmitter } = require('node:events');
 
 const WORKER_PATH = require.resolve('./watcherWorker');
+// A pure fs.watch child retains only a few MB in old space; Node's default
+// young-generation semi-space (up to 64 MB x 2 = 128 MB on 64-bit hosts)
+// otherwise dominates its RSS.
+const WATCHER_WORKER_EXEC_ARGV = Object.freeze(['--max-semi-space-size=4']);
 
 // SIGKILL cannot be caught, so this only trips when the OS never reports the
 // exit. The coordinator then treats the descriptors as unreleased.
@@ -43,8 +47,10 @@ class WatcherProcess extends EventEmitter {
     this.child = fork(modulePath, [], {
       env,
       // The owner's execArgv can carry --inspect or Electron switches; a second
-      // process inheriting --inspect would fail to bind the same port.
-      execArgv: [],
+      // process inheriting --inspect would fail to bind the same port. Cap V8's
+      // young-generation semi-space so the lightweight watcher child does not
+      // reserve a 128 MB default new_space for ~10 MB of live state.
+      execArgv: [...WATCHER_WORKER_EXEC_ARGV],
       stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
       windowsHide: true
     });
@@ -215,12 +221,17 @@ function createWatcherCoordinator(deps = {}) {
     worker = null;
     workerDisabled = true;
     if (!current) return;
-    current.handlers.onHostFallback?.(error, { usePolling: fallbackConfig(current.config).usePolling === true });
+    // Before ready, discovery still owes the collector its initial writes.
+    // After ready, replay only the handoff gap, not days of delivered events.
+    const config = fallbackConfig(current.ready && Number.isFinite(current.config.watchSinceMs)
+      ? { ...current.config, watchSinceMs: Date.now() }
+      : current.config);
+    current.handlers.onHostFallback?.(error, { usePolling: config.usePolling === true });
     // A rejected terminate does not prove the old worker released its native
     // descriptors. Polling is the only safe fallback on that path; ordinary
     // startup/crash failures still retain the configured native mode because
     // their exit event already confirmed release.
-    inProcessHost = createInProcessWatcherHost(fallbackConfig(current.config), current.handlers);
+    inProcessHost = createInProcessWatcherHost(config, current.handlers);
   }
 
   function onMessage(message) {
@@ -235,6 +246,7 @@ function createWatcherCoordinator(deps = {}) {
       return;
     }
     if (message?.type === 'ready') {
+      owner.ready = true;
       handlers.onReady?.();
       return;
     }
@@ -243,6 +255,8 @@ function createWatcherCoordinator(deps = {}) {
       // Rebuild the code so the descriptor-exhaustion check sees what chokidar
       // would have given it directly.
       if (message.code) error.code = message.code;
+      error.directoryWatches = message.directoryWatches;
+      error.fileWatches = message.fileWatches;
       handlers.onError?.(error);
     }
   }
@@ -280,7 +294,7 @@ function createWatcherCoordinator(deps = {}) {
   function acquire(config = {}, handlers = {}) {
     revision += 1;
     const owned = revision;
-    current = { revision: owned, config, handlers };
+    current = { revision: owned, config, handlers, ready: false };
     if (inProcessHost) {
       inProcessHost.close();
       inProcessHost = null;

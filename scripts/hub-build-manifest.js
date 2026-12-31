@@ -46,6 +46,7 @@ const WORKER_SHARED_MODULES = Object.freeze([
   'currency.js',
   'clientHealth.js',
   'deviceKind.js',
+  'system/readings.js',
   'hubProtocol.js',
   'hubDelta.js',
   'uploadDelta.js',
@@ -60,6 +61,7 @@ const WORKER_SHARED_PACKAGE = Object.freeze({
 const CORE_SOURCE_FILES = WORKER_SHARED_MODULES.map((name) => `src/shared/${name}`);
 const NODE_RUNTIME_SOURCE_FILES = Object.freeze([
   'src/hub/server.js',
+  'src/hub/sqliteStore.js',
   'src/shared/http.js',
   'src/shared/config.js'
 ]);

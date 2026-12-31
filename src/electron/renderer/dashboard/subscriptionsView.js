@@ -42,6 +42,7 @@
     const viewState = {
       chartMonths: 6,
       chartMode: 'amortized',
+      chartHighlightKey: null,
       calendarMonth: '',
       calendarDay: '',
       filter: 'all',
@@ -103,14 +104,15 @@
     }
 
     // Usage at API prices for one provider since `from`: the running month from
-    // the live stats, earlier months from the history's monthly rollup.
-    function providerUsageUsd(providerId, from) {
-      const today = subscriptionApi.todayString();
+    // the live stats, earlier months from the history's monthly rollup. A
+    // finished year stops at its last month.
+    function providerUsageUsd(providerId, from, finishedYear = 0) {
+      const today = finishedYear ? `${finishedYear + 1}-01-01` : subscriptionApi.todayString();
       return subscriptionApi.providerUsageUsd({
         providerId,
         from: from || `${today.slice(0, 7)}-01`,
         today,
-        monthClientCosts: deps.getStats()?.periods?.month?.clientCosts || {},
+        monthClientCosts: finishedYear ? {} : deps.getStats()?.periods?.month?.clientCosts || {},
         monthly: deps.getHistory?.()?.monthly,
         daily: deps.getHistory?.()?.daily,
         providerOf: (client) => limitProviders?.limitProviderForClient?.(client)
@@ -179,10 +181,10 @@
     }
 
     function accountLabel(sub, account, peerGroup = null) {
-      if (!subscriptionApi.isBoundSubscription(sub)) return '';
+      const maskEmail = deps.getSettings()?.maskLimitAccountEmails === true;
+      if (!subscriptionApi.isBoundSubscription(sub)) return accountIdentityApi.manualSubscriptionAccountLabel(sub, maskEmail);
       const entry = peerGroup?.bySubId?.get(sub.id);
       const identity = entry?.identity || accountIdentityFor(sub, account);
-      const maskEmail = deps.getSettings()?.maskLimitAccountEmails === true;
       const resolvedPeers = peerGroup?.peers?.length ? peerGroup.peers : [identity];
       const index = entry?.index;
       if (accountIdentityApi?.accountTitleLabel) {
@@ -224,6 +226,9 @@
         && (limitProviders?.LIMIT_PROVIDER_CATALOG || []).some((p) => p.id === sub.provider);
       return subscriptionUi.brandTile({
         iconClass: known ? `row-icon row-icon-${sub.provider}` : '',
+        customIcon: sub.customIcon,
+        customIconMonochrome: sub.customIconMonochrome,
+        customColor: subscriptionApi.isCustomProvider(sub.provider),
         color: subscriptionText.serviceColor(sub, deps.brandColors),
         label: subscriptionText.serviceLabel(sub, deps.t),
         size
@@ -238,10 +243,10 @@
       return subscriptionApi.amountUsd({ amountMinor, currency }, deps.currencyApi);
     }
 
-    function textRow(nameText, subText, { tags = [], nameClass = '', urgent = false } = {}) {
+    function textRow(nameText, subText, { tags = [], urgent = false } = {}) {
       const main = el('span', 'subs-row-main');
       const name = el('span', 'subs-row-name');
-      name.append(el('span', nameClass, nameText), ...tags);
+      name.append(el('span', '', nameText), ...tags);
       main.append(name);
       if (subText) {
         const sub = el('span', 'subs-row-sub');
@@ -374,6 +379,12 @@
       return rgb ? `rgba(${rgb}, 0.55)` : 'rgba(255, 255, 255, 0.55)';
     }
 
+    function chartServiceColor(subscription) {
+      return subscriptionUi.serviceBrandColor(
+        subscriptionText.serviceColor(subscription, deps.brandColors), subscriptionApi.isCustomProvider(subscription.provider)
+      );
+    }
+
     function monthName(locale, ym) {
       const [year, month] = String(ym).split('-').map(Number);
       return subscriptionUi.monthTitle(locale, year, month);
@@ -458,7 +469,7 @@
       const labelByKey = new Map([['cashflow', t('subscriptions.chart.cashflow')]]);
       for (const group of groups) {
         const lead = group.records[0].subscription;
-        colorByKey.set(group.key, subscriptionUi.usableBrandColor(subscriptionText.serviceColor(lead, deps.brandColors)) || ink);
+        colorByKey.set(group.key, chartServiceColor(lead) || ink);
         labelByKey.set(group.key, subscriptionText.serviceLabel(lead, t));
       }
       const series = history.map((bucket) => {
@@ -490,7 +501,9 @@
       const marks = model.bars.filter((bar) => changes.has(bar.label))
         .map((bar) => `<circle class="dash-subs-change-dot" cx="${(bar.x + (bar.width / 2)).toFixed(1)}" cy="${(model.plot.y + model.plot.h + 7).toFixed(1)}" r="2.25"></circle>`)
         .join('');
-      const html = deps.charts.barsChartSvg(model, { colorFor, yTicks: 4, formatTick: (value) => money(value), axisLabel })
+      const html = deps.charts.barsChartSvg(model, {
+        colorFor, yTicks: 4, formatTick: (value) => money(value), axisLabel, highlightKey: viewState.chartHighlightKey
+      })
         .replace(/<\/svg>$/, `${marks}</svg>`);
       chart.model = model;
       chart.colorFor = colorFor;
@@ -556,6 +569,7 @@
       const chart = chartNodes();
       chart.title.textContent = t('subscriptions.chart.title');
       if (list.length === 0) {
+        viewState.chartHighlightKey = null;
         chart.controls.replaceChildren();
         const history = subscriptionApi.monthlySpendHistory(list, deps.currencyApi, 12, today);
         view.chartInput = { list, groups, history };
@@ -579,6 +593,7 @@
       view.chartInput = { list, groups, history };
       const items = [];
       if (viewState.chartMode !== 'cashflow') {
+        const existing = new Map([...chart.legend.children].map((item) => [item.dataset.legendKey, item]));
         // Every service with a bar in the range, including one that has since
         // ended or a ledger topped up back then.
         const stacked = new Set();
@@ -586,12 +601,31 @@
           for (const [rawKey, usd] of Object.entries(bucket.byProvider || {})) if (usd > 0) stacked.add(chartKey(rawKey));
         }
         for (const group of groups.filter((entry) => stacked.has(entry.key))) {
-          const item = el('span', 'subs-legend-item');
-          item.append(tile(group.records[0].subscription, 'xs'), el('span', '', subscriptionText.serviceLabel(group.records[0].subscription, t)));
+          let item = existing.get(group.key);
+          if (!item) {
+            item = el('button', 'subs-legend-item');
+            item.type = 'button';
+            item.dataset.legendKey = group.key;
+            const swatch = el('span', 'dash-legend-swatch');
+            swatch.setAttribute('aria-hidden', 'true');
+            item.append(swatch, el('span'));
+            item.addEventListener('click', () => {
+              viewState.chartHighlightKey = viewState.chartHighlightKey === group.key ? null : group.key;
+              for (const sibling of chart.legend.children) {
+                sibling.setAttribute('aria-pressed', String(sibling.dataset.legendKey === viewState.chartHighlightKey));
+              }
+              drawChart();
+            });
+          }
+          const lead = group.records[0].subscription;
+          item.setAttribute('aria-pressed', String(group.key === viewState.chartHighlightKey));
+          item.children[0].style.setProperty('--legend-swatch', chartServiceColor(lead));
+          item.children[1].textContent = subscriptionText.serviceLabel(lead, t);
           items.push(item);
         }
       }
-      chart.legend.replaceChildren(...items);
+      if (!items.some((item) => item.dataset.legendKey === viewState.chartHighlightKey)) viewState.chartHighlightKey = null;
+      placeChildren(chart.legend, items);
       // Kept in the layout when empty, so the plot keeps its height and the
       // bars move rather than jump when the mode changes.
       chart.legend.classList.toggle('is-empty', items.length === 0);
@@ -599,8 +633,8 @@
     }
 
     // The plan a payment bills, named beside its service as the cards name it.
-    function planTags(planName) {
-      return planName ? [subscriptionUi.planTag(planName)] : [];
+    function planTags(planName, title) {
+      return planName && planName !== title ? [subscriptionUi.planTag(planName)] : [];
     }
 
     function multiAccountIds(groups, accounts = []) {
@@ -618,9 +652,10 @@
     function chargeRowLabels(sub, baseSub) {
       const t = deps.t;
       const service = subscriptionText.serviceLabel(sub, t);
-      if (!view.multiAccountIds?.has(sub.id)) return { title: service, sub: baseSub };
-      const accounts = view.accounts || [];
-      const account = subscriptionApi.isBoundSubscription(sub) ? subscriptionApi.matchProviderAccount(sub, accounts) : null;
+      const bound = subscriptionApi.isBoundSubscription(sub);
+      const namedUnbound = !bound && sub.customAccountName && !subscriptionApi.isCustomProvider(sub.provider);
+      if (!namedUnbound && !view.multiAccountIds?.has(sub.id)) return { title: service, sub: baseSub };
+      const account = bound ? subscriptionApi.matchProviderAccount(sub, view.accounts || []) : null;
       const peers = view.peersBySubId?.get(sub.id) || null;
       const label = accountLabel(sub, account, peers) || String(sub.note || '').trim();
       if (!label || label === service) return { title: service, sub: baseSub };
@@ -638,7 +673,7 @@
       const { title, sub: subtitle } = chargeRowLabels(sub, day);
       row.append(
         tile(sub, 'sm'),
-        textRow(title, subtitle, { tags: planTags(item.planName) }),
+        textRow(title, subtitle, { tags: planTags(item.planName, title) }),
         reading(item.ends ? t('subscriptions.upcoming.ends') : price(item.currency, item.amountMinor), subscriptionText.daysText(t, item.days), item.days <= 3)
       );
       return row;
@@ -704,7 +739,7 @@
           const { title, sub: subtitle } = chargeRowLabels(sub, kindText);
           row.append(
             tile(sub, 'sm'),
-            textRow(title, subtitle, { tags: planTags(event.kind === 'topup' ? sub.planName : event.planName) }),
+            textRow(title, subtitle, { tags: planTags(event.kind === 'topup' ? sub.planName : event.planName, title) }),
             reading(event.kind === 'ends' ? '—' : price(event.currency, event.amountMinor), '')
           );
           body.append(row);
@@ -725,7 +760,6 @@
       // The picked day's highlight is a state change and lands at once.
       const listKey = viewState.calendarDay && byDay.has(viewState.calendarDay) ? viewState.calendarDay : '';
       const previous = { month: view.calendarMonthShown, list: view.calendarListKey, card: view.calendarCardEl };
-      const fromHeight = previous.card?.isConnected ? previous.card.getBoundingClientRect().height : 0;
       // A redraw that shows the same list keeps where it was scrolled to.
       const scrollTop = previous.list === listKey ? previous.card?.querySelector('.dash-subs-calendar-list')?.scrollTop || 0 : 0;
       if (scrollTop) queueMicrotask(() => { body.scrollTop = scrollTop; });
@@ -743,15 +777,6 @@
         if (previous.list !== listKey) {
           for (const node of [listHead, body]) node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
         }
-        // Measured once the card is in place, before it paints.
-        queueMicrotask(() => {
-          if (!card.isConnected || !fromHeight) return;
-          const toHeight = card.getBoundingClientRect().height;
-          if (Math.abs(toHeight - fromHeight) < 1) return;
-          card.style.overflow = 'hidden';
-          card.animate([{ height: `${fromHeight}px` }, { height: `${toHeight}px` }], { duration: 250, easing: 'cubic-bezier(0.4, 0, 0.2, 1)' })
-            .finished.catch(() => {}).finally(() => { card.style.overflow = ''; });
-        });
       }
       return card;
     }
@@ -771,11 +796,11 @@
       const unbound = !subscriptionApi.isBoundSubscription(sub) && !subscriptionApi.isCustomProvider(sub.provider);
       // The plan it is on today, not a switch still to come.
       const plan = subscriptionApi.currentPeriod(sub, today) || sub;
-      const name = unbound ? t('subscriptions.binding.unbound') : (label || plan.planName || subscriptionText.serviceLabel(sub, t));
+      const name = subscriptionText.recordRowTitle(sub, label, plan.planName, t);
       const tags = [];
       if (plan.planName && name !== plan.planName) tags.push(subscriptionUi.planTag(plan.planName));
-      if (status === 'topup') tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
-      if (unbound) tags.push(subscriptionUi.planTag(t('subscriptions.settings.bind'), 'warn'));
+      if (status === 'topup' && name !== t('settings.subscriptions.kindTopUp')) tags.push(subscriptionUi.planTag(t('settings.subscriptions.kindTopUp'), 'topup'));
+      if (unbound) tags.push(subscriptionUi.planTag(t('subscriptions.summary.unbound')));
       const parts = [];
       let urgent = false;
       const balance = status === 'topup' ? topUpBalance(sub, account, today) : null;
@@ -801,7 +826,7 @@
       row.type = 'button';
       row.dataset.subscriptionId = sub.id;
       row.addEventListener('click', () => deps.openSubscriptionDrawer({ id: sub.id }));
-      const main = textRow(name, parts.join(' · '), { tags, nameClass: unbound ? 'is-unbound' : '', urgent });
+      const main = textRow(name, parts.join(' · '), { tags, urgent });
       if (subscriptionApi.isBoundSubscription(sub) && subscriptionApi.needsRebinding(sub, accounts)) {
         main.append(el('span', 'subs-row-sub dash-subs-warn', t('settings.subscriptions.needsRebind')));
       }
@@ -961,14 +986,16 @@
       return grid;
     }
 
-    // Puts `nodes` in `parent` in order, leaving any already in place where it
-    // is: a node taken out and put back loses its running transitions.
+    // Keep existing nodes mounted to preserve transitions and keyboard presses.
     function placeChildren(parent, nodes) {
       for (const child of [...parent.children]) {
         if (!nodes.includes(child)) child.remove();
       }
       nodes.forEach((node, index) => {
-        if (parent.children[index] !== node) parent.insertBefore(node, parent.children[index] || null);
+        const before = parent.children[index] || null;
+        if (before === node) return;
+        if (node.parentNode === parent && parent.moveBefore) parent.moveBefore(node, before);
+        else parent.insertBefore(node, before);
       });
     }
 
@@ -1002,6 +1029,7 @@
       // Most controls are rebuilt, and pushes redraw the pane every few seconds
       // while tokens are being used; the keyboard stays where it was.
       const focus = focusedControl(container);
+      const settle = !entry && view.top ? deps.heightMotion?.capture(view.calendarCardEl) : null;
       if (entry && view.chart) {
         view.chart.drawn = false;
         view.chartMotion = true;
@@ -1017,6 +1045,7 @@
         nodes.push(el('div', 'dash-glass-card dash-subs-banner is-error', t(viewState.syncError)));
       }
       const orphans = deps.getSettings()?.subscriptionsOrphaned || [];
+      const noticeHub = versionBase().hub;
       if (orphans.length > 0) {
         const notice = el('div', 'dash-glass-card dash-subs-banner');
         notice.append(el('span', '', t('settings.subscriptions.orphanNotice', { count: orphans.length })));
@@ -1024,11 +1053,11 @@
         const adopt = el('button', 'dash-subs-add', t('settings.subscriptions.orphanAdopt'));
         adopt.dataset.icon = 'plus';
         adopt.type = 'button';
-        adopt.addEventListener('click', () => orphanAction(() => window.tokenMonitor.adoptOrphanedSubscriptions()));
+        adopt.addEventListener('click', () => orphanAction(() => window.tokenMonitor.adoptOrphanedSubscriptions(noticeHub)));
         const discard = el('button', 'dash-subs-add is-quiet', t('settings.subscriptions.orphanDiscard'));
         discard.dataset.icon = 'trash';
         discard.type = 'button';
-        discard.addEventListener('click', () => orphanAction(() => window.tokenMonitor.discardOrphanedSubscriptions()));
+        discard.addEventListener('click', () => orphanAction(() => window.tokenMonitor.discardOrphanedSubscriptions(noticeHub)));
         btns.append(adopt, discard);
         notice.append(btns);
         nodes.push(notice);
@@ -1113,10 +1142,47 @@
       placeChildren(container, [...nodes, view.top, view.catalog]);
       restoreFocus(container, focus);
       drawChart({ animate: view.chartMotion });
+      settle?.(view.calendarCardEl);
       view.chartMotion = false;
     }
 
-    return { render, saveList, getAccounts, getAccountChoices, getList, refreshTooltip };
+    /**
+     * A first payment mid-month leaves out that month's days before it, and only
+     * the detailed days can be left out. Without them the usage would be too high.
+     * @param {string} from
+     */
+    function canStartOn(from) {
+      const { daily, dailyTotals } = deps.getHistory?.() || {};
+      const detailed = new Set((daily || []).map((row) => row.date));
+      return !(dailyTotals || []).some((row) => row.tokens > 0 && row.date >= `${from.slice(0, 7)}-01` && row.date < from && !detailed.has(row.date));
+    }
+
+    /** @param {any[]} list @param {number} year */
+    function finishedYearValue(list, year) {
+      let known = true;
+      const value = subscriptionApi.subscriptionValue(list, {
+        scope: 'year', today: `${year}-12-31`, currencyApi: deps.currencyApi,
+        usageUsd: (id, from) => {
+          const usage = providerUsageUsd(id, from, year);
+          if (usage) known &&= canStartOn(from);
+          return usage;
+        }
+      });
+      return known ? value : null;
+    }
+
+    /** Each year's subscriptions against the usage they covered. A year without a return is null. */
+    function getYearValues() {
+      const today = subscriptionApi.todayString();
+      const thisYear = Number(today.slice(0, 4));
+      const list = getList();
+      const years = new Set([thisYear, ...(deps.getHistory?.()?.monthly || []).map((bucket) => Number(String(bucket?.month).slice(0, 4)))]);
+      return Object.fromEntries([...years].filter((year) => year <= thisYear).map((year) => [year, year === thisYear
+        ? subscriptionValue(list, today, 'year')
+        : finishedYearValue(list, year)]));
+    }
+
+    return { render, saveList, getAccounts, getAccountChoices, getList, getYearValues, refreshTooltip };
   }
 
   return { createDashboardSubscriptionsController };

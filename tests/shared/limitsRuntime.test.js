@@ -587,19 +587,39 @@ test('a mixed full result marks an expected missing identity unavailable without
 });
 
 test('an explicit identity removal drops a disappeared automatic account without publishing a marker', async () => {
+  const uploadDeferrals = [];
   const results = [
     [providerRow('mimo', 'A', 'Account A'), providerRow('mimo', 'B', 'Account B')],
     [providerRow('mimo', 'A', 'Account A'), { provider: 'mimo', accountKey: 'B', removed: true }]
   ];
   const runtime = createLimitsRuntime({ limitProviders: ['mimo'] }, runtimeDeps({
-    probeProvider: async () => results.shift()
+    probeProvider: async () => results.shift(),
+    onUpdate: (_summary, { deferUpload }) => uploadDeferrals.push(deferUpload)
   }));
 
   await runtime.refresh({ provider: 'mimo' }, 'startup');
   await runtime.refresh({ provider: 'mimo' }, 'interval');
   assert.deepEqual(runtime.getSnapshot().providers.map((row) => row.accountKey), ['A']);
   assert.equal(JSON.stringify(runtime.getSnapshot()).includes('removed'), false);
+  assert.deepEqual(uploadDeferrals, [false, true, false]);
   runtime.stop();
+});
+
+test('a repeated keyless notConfigured result can be batched after the prior quota clears', async (t) => {
+  const uploadDeferrals = [];
+  const notConfigured = { provider: 'deepseek', source: 'api', status: 'notConfigured', windows: [] };
+  const results = [[providerRow('deepseek', '', '')], [notConfigured], [notConfigured]];
+  const runtime = createLimitsRuntime({ limitProviders: ['deepseek'] }, runtimeDeps({
+    probeProvider: async () => results.shift(),
+    onUpdate: (_summary, { deferUpload }) => uploadDeferrals.push(deferUpload)
+  }));
+  t.after(() => runtime.stop());
+
+  await runtime.refresh({ provider: 'deepseek' }, 'startup');
+  await runtime.refresh({ provider: 'deepseek' }, 'interval');
+  await runtime.refresh({ provider: 'deepseek' }, 'interval');
+  assert.equal(runtime.getSnapshot().providers[0].status, 'notConfigured');
+  assert.deepEqual(uploadDeferrals, [false, true, false, true]);
 });
 
 test('a superseded Ollama identity lookup cannot consume the accepted account removal', async (t) => {
@@ -1683,7 +1703,7 @@ test('Muse anonymous source reset refreshes stay provider-wide without duplicate
         calls.push(context);
         return sources.map((source) => source === 'web' && !hasWeb
           ? { provider: 'muse', source, removed: true }
-          : { provider: 'muse', source, status: 'ok', accountLabel: source === 'web' ? 'Muse (Meta)' : '',
+          : { provider: 'muse', source, status: 'ok', accountLabel: '',
             updatedAt: new Date(clock.now()).toISOString(), windows: [{ kind: 'weekly', usedPercent: calls.length, resetsAt: reset }] });
       }
     }));
@@ -1695,7 +1715,7 @@ test('Muse anonymous source reset refreshes stay provider-wide without duplicate
       assert.equal(runtime.getSnapshot().providers.length, sources.length);
       assert.deepEqual(calls[1].scope, { provider: 'muse' });
       assert.equal(calls.length, 2, 'simultaneous anonymous boundaries need one full-provider refresh');
-      await runtime.refresh({ provider: 'muse', accountLabel: 'Muse (Meta)' }, 'manual');
+      await runtime.refresh({ provider: 'muse' }, 'manual');
       assert.equal(runtime.getSnapshot().providers.length, sources.length);
       hasWeb = false;
       await runtime.refresh({ provider: 'muse' }, 'credential-save');

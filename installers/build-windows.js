@@ -44,9 +44,17 @@ function smokeTest(stage) {
   const preview = spawnSync(node, ['src/org/agentDefaults.js', 'preview', '--person', 'Smoke Test'], { cwd: app, encoding: 'utf8' });
   if (preview.status !== 0) throw new Error(`staged agentDefaults failed: ${preview.stderr}`);
   log(`staged agentDefaults: ${JSON.parse(preview.stdout).deviceId}`);
-  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-org-smoke-'));
+  // A profile of its own: only one collector may run per user profile, so the
+  // agent installed on the build PC would otherwise block this run.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-org-smoke-'));
   try {
-    log('Running the staged agent once in dry-run mode (scans this PC, posts nothing)');
+    const project = path.join(home, '.claude', 'projects', 'smoke');
+    fs.mkdirSync(project, { recursive: true });
+    fs.writeFileSync(path.join(project, 'smoke.jsonl'), `${JSON.stringify({
+      type: 'assistant', sessionId: 'smoke', requestId: 'req-smoke', timestamp: new Date().toISOString(),
+      message: { id: 'msg-smoke', role: 'assistant', model: 'claude-sonnet-4-5', usage: { input_tokens: 100, output_tokens: 23 } }
+    })}\n`);
+    log('Running the staged agent once in dry-run mode (sample usage, posts nothing)');
     const result = spawnSync(node, ['src/agent/agent.js', '--once', '--dry-run'], {
       cwd: app,
       encoding: 'utf8',
@@ -54,7 +62,11 @@ function smokeTest(stage) {
       maxBuffer: 256 * 1024 * 1024,
       env: {
         ...process.env,
-        TOKEN_MONITOR_SHARED_DIR: state,
+        USERPROFILE: home,
+        HOME: home,
+        APPDATA: path.join(home, 'AppData', 'Roaming'),
+        LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+        TOKEN_MONITOR_SHARED_DIR: path.join(home, 'state'),
         TOKEN_MONITOR_CLIENTS: 'claude,cursor',
         TOKEN_MONITOR_LIMIT_PROVIDERS: 'claude,cursor',
         TOKEN_MONITOR_PROJECTS_ENABLED: '0'
@@ -62,9 +74,10 @@ function smokeTest(stage) {
     });
     if (result.status !== 0) throw new Error(`staged agent dry run failed (${result.status}): ${String(result.stderr).slice(-2000)}`);
     const summary = JSON.parse(result.stdout);
+    if (summary.today?.totalTokens !== 123) throw new Error(`staged agent counted ${summary.today?.totalTokens} tokens in the sample, expected 123`);
     log(`staged agent dry run ok: device=${summary.deviceId} today=${summary.today?.totalTokens}`);
   } finally {
-    fs.rmSync(state, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
   }
 }
 

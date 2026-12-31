@@ -18,6 +18,7 @@ const {
   sessionIdLabel,
   sessionDetailIdLabel,
   sessionListRows,
+  sessionListSnapshot,
   sessionModelTooltipEntries,
   sessionRowsForPeriod
 } = require('../../src/electron/renderer/sessionRows');
@@ -579,6 +580,38 @@ test('family activity sums calls and weights cache and speed across continuation
       '12:05 · 10 calls · 90% · 100 tok/s');
     assert.equal(JSON.stringify(period), before);
   }
+});
+
+test('work delegated to another device folds under the conversation that started it', () => {
+  const now = new Date(2026, 9, 11, 12, 30);
+  const mac = { deviceId: 'mac', name: 'Mac' };
+  const pc = { deviceId: 'pc', name: 'PC' };
+  const session = (client, id, minute, sourceDevice, extra) => ({ client, sessionId: id, title: id, totalTokens: 100, costUsd: 1,
+    models: { model: 100 }, lastUsedAt: localIso(2026, 10, 11, 12, minute), sourceDevice, ...extra });
+  const sessions = {
+    'claude:main': session('claude', 'main', 5, mac, { t3ThreadId: 'thread-main' }),
+    'codex:remote': session('codex', 'remote', 20, pc, { t3ThreadId: 'thread-remote', t3ParentThreadId: 'thread-main' }),
+    'codex:nested': session('codex', 'nested', 25, pc, { parentSessionId: 'remote' }),
+    'codex:orphan': session('codex', 'orphan', 15, pc, { t3ThreadId: 'thread-orphan', t3ParentThreadId: 'not-listed' }),
+    'codex:own': session('codex', 'own', 10, pc, { t3ThreadId: 'thread-own' })
+  };
+  const grouped = groupSessionRows(sessionRowsForPeriod({ sessions }, { clientLabels, now }));
+  assert.equal(grouped.length, 3);
+  const group = grouped.find(row => row.subagentGroup);
+  assert.deepEqual(group.groupRows.map(row => [row.key, row.groupRole]),
+    [['session:claude:main', 'main'], ['session:codex:nested', 'subagent'], ['session:codex:remote', 'subagent']]);
+  assert.equal(group.value, 300);
+  assert.equal(group.subagentCount, 2);
+  assert.equal(group.sourceDevice, mac, 'the group belongs to the device that started it');
+  const orphan = grouped.find(row => row.key === 'session:codex:orphan');
+  assert.equal(orphan.subagent, true, 'a parent outside the list leaves a labelled row of its own');
+  assert.equal(orphan.parentKey, undefined);
+  assert.equal(grouped.find(row => row.key === 'session:codex:own').subagent, undefined);
+
+  sessions['codex:orphan-child'] = session('codex', 'orphan-child', 16, pc, { parentSessionId: 'orphan' });
+  const orphanGroup = groupSessionRows(sessionRowsForPeriod({ sessions }, { clientLabels, now })).find(row => row.key.includes('orphan'));
+  assert.equal(orphanGroup.groupRows.length, 2);
+  assert.equal(orphanGroup.subagentLabel, 'Subagent', 'it stays labelled when it has subagents of its own');
 });
 
 test('continuation summaries omit unreported cache and speed rather than inheriting main metrics', () => {
@@ -1302,6 +1335,45 @@ test('group sections keep main continuations above children without changing usa
   assert.equal(content.filter(item => item.className === 'session-group-section-heading').length, 0);
 });
 
+
+test('the session list tracks activity inside a folded group and then the next cache minute', () => {
+  const now = new Date('2026-12-01T12:00:00Z');
+  const { LIVE_ACTIVITY_TTL_MS } = require('../../src/shared/sessionLive');
+  const parent = { client: 'claude', sessionId: 'a', totalTokens: 50,
+    promptCache: { observedAt: now.toISOString(), ttlSeconds: 300 } };
+  const period = {
+    sessions: { 'claude:a': parent, 'claude:b': { client: 'claude', sessionId: 'b', parentSessionId: 'a', totalTokens: 5 } },
+    sessionActivity: { 'claude:b': { state: 'waiting', observedAt: now.toISOString() } }
+  };
+  const first = sessionListSnapshot(period, { now });
+  assert.equal(first.rows.length, 1);
+  assert.equal(first.rows[0].activityState, 'waiting');
+  assert.equal(first.nextChangeAt, now.getTime() + LIVE_ACTIVITY_TTL_MS);
+  const after = sessionListSnapshot(period, { now: new Date(first.nextChangeAt) });
+  assert.equal(after.rows[0].activityState, 'idle');
+  assert.equal(after.nextChangeAt, now.getTime() + 60_000);
+});
+
+test('only admitted rows drive expiry, including a readable local Reasonix transcript without tokens', () => {
+  const now = new Date('2026-12-01T12:00:00Z');
+  const { RUNNING_WINDOW_MS } = require('../../src/shared/sessionLive');
+  const recent = { client: 'reasonix', totalTokens: 10, lastUsedAt: now.toISOString() };
+  const period = { sessions: { 'reasonix:legacy': recent, 'codex:a': { client: 'codex', totalTokens: 10 } } };
+  const nativeSessions = {
+    'codex:a': { ...recent, client: 'codex' },
+    'reasonix:legacy': recent
+  };
+  const local = { ...recent, totalTokens: 0 };
+  const project = extra => sessionListSnapshot(period, {
+    now, nativeSessions, reasonixSessions: { 'reasonix:local': { ...local, ...extra } }
+  });
+  const rejected = project({});
+  assert.deepEqual(rejected.rows.map(row => row.key), ['session:codex:a']);
+  assert.equal(rejected.nextChangeAt, 0);
+  const accepted = project({ sessionDetailAvailable: true });
+  assert.equal(accepted.rows.length, 2);
+  assert.equal(accepted.nextChangeAt, now.getTime() + RUNNING_WINDOW_MS + 1);
+});
 
 test('on-demand Reasonix rows show a session title or the client/model fallback', () => {
   const session = { client: 'reasonix', sessionId: 'reasonix:fixture', model: 'reasonix-test-model', totalTokens: 5 };

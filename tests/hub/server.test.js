@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
+const customIcon = require('../fixtures/subscriptionIcon');
 
 const { createHub, resolveBindHost } = require('../../src/hub/server');
 const { MAX_JSON_BODY_BYTES } = require('../../src/shared/http');
@@ -170,6 +171,24 @@ test('health exposes the Node Hub build identity and App deployment without auth
   }
 });
 
+test('the device list leaves sessions out on request and keeps the totals', async () => {
+  const dataFile = tempDataFile();
+  const hub = createHub({ host: '127.0.0.1', port: 0, secret: '', dataFile, silent: true });
+  try {
+    await hub.start();
+    hub.ingest({ deviceId: 'dev-a', today: { totalTokens: 5, sessions: { a: { client: 'codex', sessionId: 'a', totalTokens: 5 } } } });
+    const origin = `http://127.0.0.1:${hub.server.address().port}`;
+    const read = async (query) => (await (await fetch(`${origin}/api/devices${query}`)).json()).devices[0];
+    const [full, light] = [await read(''), await read('?sessions=0')];
+    assert.equal(Object.keys(full.periods.today.sessions).length, 1);
+    for (const period of Object.values(full.periods)) delete period.sessions;
+    assert.deepEqual(light, full);
+  } finally {
+    await hub.stop();
+    fs.rmSync(dataFile, { force: true });
+  }
+});
+
 test('ingest inserts a device and is visible in getStats', () => {
   const dataFile = tempDataFile();
   const hub = createHub({ port: 0, host: '127.0.0.1', secret: '', dataFile, logger: { error() {} } });
@@ -284,7 +303,8 @@ test('ingest without a deviceId throws', () => {
   }
 });
 
-test('onStats fires on ingest and on deleteDevice, and unsubscribe stops it', () => {
+test('onStats fires on ingest and on deleteDevice, and unsubscribe stops it', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const dataFile = tempDataFile();
   const hub = createHub({ port: 0, host: '127.0.0.1', secret: '', dataFile, logger: { error() {} } });
   try {
@@ -292,6 +312,7 @@ test('onStats fires on ingest and on deleteDevice, and unsubscribe stops it', ()
     let lastDeviceCount = -1;
     const unsub = hub.onStats((stats) => { calls += 1; lastDeviceCount = stats.devices.length; });
     hub.ingest({ deviceId: 'dev-a', today: { totalTokens: 5 } });
+    t.mock.timers.tick(100);
     assert.equal(calls, 1);
     assert.equal(lastDeviceCount, 1);
     hub.deleteDevice('dev-a');
@@ -299,6 +320,7 @@ test('onStats fires on ingest and on deleteDevice, and unsubscribe stops it', ()
     assert.equal(lastDeviceCount, 0);
     unsub();
     hub.ingest({ deviceId: 'dev-b', today: { totalTokens: 1 } });
+    t.mock.timers.tick(100);
     assert.equal(calls, 2);
   } finally {
     fs.rmSync(dataFile, { force: true });
@@ -459,6 +481,53 @@ test('the shared subscription list survives a hub restart and needs the secret',
     assert.doesNotMatch(JSON.stringify(stats), /amountMinor|planName|sub_1/);
   } finally {
     await second.stop();
+    fs.rmSync(dataFile, { force: true });
+  }
+});
+
+test('the Node hub stores and resets custom icons through the version 2 endpoint', async () => {
+  const dataFile = tempDataFile();
+  const hub = createHub({ port: 0, host: '127.0.0.1', secret: 'shh', dataFile, logger: { error() {}, warn() {} } });
+  await hub.start();
+  try {
+    const { port } = hub.server.address();
+    const get = () => fetch(`http://127.0.0.1:${port}/api/subscriptions`, {
+      headers: { authorization: 'Bearer shh' }
+    });
+    const put = (body, route = '/api/v2/subscriptions') => fetch(`http://127.0.0.1:${port}${route}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer shh' },
+      body: JSON.stringify(body)
+    });
+    const record = {
+      id: 'sub_1', provider: 'custom', customName: 'Mosaic', customAccountName: 'Personal',
+      customColor: '#36c7ab', customIcon, customIconMonochrome: true,
+      amountMinor: 9000, currency: 'HKD', startDate: '2026-05-31'
+    };
+    const unbound = {
+      id: 'sub_2', provider: 'codex', bindingMode: 'none', customAccountName: 'Work',
+      amountMinor: 2000, currency: 'USD', startDate: '2026-05-31'
+    };
+    const response = await put({ subscriptions: [record, unbound], baseUpdatedAt: '' });
+    assert.equal(response.status, 200);
+    const written = await response.json();
+    assert.equal(written.version, 2);
+    const read = await (await get()).json();
+    assert.equal(read.subscriptions[0].customIcon, customIcon);
+    assert.equal(read.subscriptions[0].customColor, record.customColor);
+    assert.equal(read.subscriptions[0].customAccountName, 'Personal');
+    assert.equal(read.subscriptions[1].customAccountName, 'Work');
+    assert.equal(read.subscriptions[1].bindingMode, 'none');
+    assert.equal(read.subscriptions[0].customIconMonochrome, true);
+    const resetIcon = { subscriptions: [{ ...record, customIcon: '' }], baseUpdatedAt: written.updatedAt };
+    assert.equal((await put(resetIcon, '/api/subscriptions')).status, 426);
+    assert.equal((await (await get()).json()).subscriptions[0].customIcon, customIcon);
+    const reset = await (await put(resetIcon)).json();
+    assert.equal(reset.version, 2);
+    assert.equal(reset.subscriptions[0].customIcon, undefined);
+    assert.equal(reset.subscriptions[0].customIconMonochrome, undefined);
+  } finally {
+    await hub.stop();
     fs.rmSync(dataFile, { force: true });
   }
 });

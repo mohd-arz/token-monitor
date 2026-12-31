@@ -43,6 +43,12 @@
     return providerLabel(subscription?.provider, t);
   }
 
+  function recordRowTitle(subscription, accountLabel, planName, t) {
+    if (accountLabel || planName) return accountLabel || planName;
+    if (subscriptionApi.isBoundSubscription(subscription)) return serviceLabel(subscription, t);
+    return t(subscriptionApi.isTopUp(subscription) ? 'settings.subscriptions.kindTopUp' : 'subscriptions.plans.untitled');
+  }
+
   function serviceColor(subscription, brandColors) {
     if (subscriptionApi?.isCustomProvider?.(subscription?.provider)) {
       if (subscription?.customColor) return subscription.customColor;
@@ -146,7 +152,9 @@
   // the plan, stop renewing beside the next charge).
   function recordSummary(t, currencyApi, locale, record, today, accountLabel) {
     const rows = [];
-    const account = { key: 'account', label: t('settings.subscriptions.account'), value: accountLabel || t('subscriptions.summary.unbound'), muted: !accountLabel };
+    const custom = subscriptionApi.isCustomProvider(record.provider);
+    const usesAccountName = custom || (Boolean(accountLabel) && !subscriptionApi.isBoundSubscription(record));
+    const account = { key: 'account', label: t(usesAccountName ? 'settings.subscriptions.customAccountName' : 'settings.subscriptions.account'), value: accountLabel || t('subscriptions.summary.unbound'), muted: !accountLabel };
     if (subscriptionApi.isTopUp(record)) {
       const last = subscriptionApi.lastTopUp(record);
       if (last) {
@@ -161,7 +169,7 @@
         label: t('subscriptions.summary.entries'),
         value: t('subscriptions.summary.entryCount', { count: subscriptionApi.topUpEntries(record).length })
       });
-      rows.push(account);
+      if (!custom || accountLabel) rows.push(account);
       if (record.note) rows.push({ key: 'note', label: t('settings.subscriptions.noteField'), value: record.note });
       return { rows, plans: [] };
     }
@@ -182,7 +190,7 @@
     } else if (stop) {
       rows.push({ key: 'next', label: t('subscriptions.summary.ended'), value: shortDateText(locale, stop), muted: true, state: 'ended' });
     }
-    rows.push(account);
+    if (!custom || accountLabel) rows.push(account);
     if (record.note) rows.push({ key: 'note', label: t('settings.subscriptions.noteField'), value: record.note });
     const periods = subscriptionApi.subscriptionPeriods(record);
     return { rows, plans: periods.length > 1 ? periodSummaries(t, currencyApi, locale, subscriptionApi.periodDrafts(record), today) : [] };
@@ -229,13 +237,19 @@
     }) || '';
   }
 
-  // The settings rows are two dense lines inside a ~300px panel and the date is
-  // the longest thing on the second one, so there it is the numeric short form
-  // the locale itself defines. Everywhere with room to spell it out — the
-  // tooltip above all — uses dateText().
-  function shortDateText(locale, dateString) {
+  // For dense lines, like the two-line settings rows in a ~300px panel: month
+  // and day, plus the year only when it is not this one. The month is named
+  // because the editor's native date fields follow the OS region rather than the
+  // UI language, and beside those a numeric date can be read either way round.
+  // Everywhere with room for the full date, the tooltip above all, uses dateText().
+  function shortDateText(locale, dateString, today = subscriptionApi.todayString()) {
     if (!dateString) return '';
-    return localDate(dateString)?.toLocaleDateString(locale, { dateStyle: 'short' }) || '';
+    const sameYear = String(dateString).slice(0, 4) === String(today).slice(0, 4);
+    return localDate(dateString)?.toLocaleDateString(locale, {
+      ...(sameYear ? {} : { year: 'numeric' }),
+      month: 'short',
+      day: 'numeric'
+    }) || '';
   }
 
   // A day the user plans around — a charge, an expiry — reads with its weekday,
@@ -341,6 +355,7 @@
     priceMinorText,
     priceText,
     providerLabel,
+    recordRowTitle,
     recordSummary,
     serviceColor,
     serviceLabel,

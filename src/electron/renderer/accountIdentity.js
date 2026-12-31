@@ -20,6 +20,19 @@
     return String(account?.email || account?.accountEmail || '').trim();
   }
 
+  // A name the user typed is masked like an account email when it is one.
+  function isEmailName(name) {
+    return /^[^\s@]+@[^\s@]+$/.test(name);
+  }
+
+  function maskEmailName(name, maskEmail) {
+    return maskEmail && isEmailName(name) ? maskEmailAddress(name) : name;
+  }
+
+  function manualSubscriptionAccountLabel(subscription, maskEmail) {
+    return maskEmailName(subscription.customAccountName || '', maskEmail);
+  }
+
   // The account email as a limits surface may show it: masked when the display
   // setting is on, and disambiguated when the visible form is not unique. Masking
   // collapses distinct addresses (javis@example.com / jonas@example.com both read
@@ -250,12 +263,14 @@
           // belong only on `accountDisplayName` so explicit clears stay cleared
           // and renames never leak into saved subscription bindings.
           accountName: String(slot.accountName || '').trim(),
-          ...(slotLabel ? { accountDisplayName: slotLabel } : {}),
+          ...(slotLabel ? { accountDisplayName: maskEmailName(slotLabel, settings?.maskLimitAccountEmails === true) } : {}),
           ...(region ? { region } : {}),
           paused: true
         });
       }
     }
+    const remembered = settings?.antigravityLocalAccount;
+    if (remembered && !rows.some((row) => sameAccount(row, remembered))) rows.push(remembered);
     const configured = rows
       .filter((row) => row.accountKey || row.accountEmail)
       .map((row) => ({ ...row, status: 'notConfigured', windows: [] }));
@@ -511,7 +526,7 @@
         const chosen = String(labels[labelKey] || '').trim();
         if (chosen) {
           const { displayNameCleared: _cleared, ...rest } = row;
-          return { ...rest, accountDisplayName: chosen };
+          return { ...rest, accountDisplayName: maskEmailName(chosen, settings?.maskLimitAccountEmails === true) };
         }
         const { accountDisplayName: _previous, ...cleared } = row;
         return { ...cleared, displayNameCleared: true };
@@ -519,7 +534,7 @@
       const ownerLabel = String(owner?.label || '').trim();
       if (ownerLabel) {
         const { displayNameCleared: _cleared, ...rest } = row;
-        return { ...rest, accountDisplayName: ownerLabel };
+        return { ...rest, accountDisplayName: maskEmailName(ownerLabel, settings?.maskLimitAccountEmails === true) };
       }
       return row;
     });
@@ -731,12 +746,15 @@
     codexAccountMatchesProvider,
     codexManagedAccountPlanLabel,
     configuredAccounts,
+    manualSubscriptionAccountLabel,
     dedupeAccounts,
     groupSubscriptionAccountPeers,
     isCodexLiveAccount,
     localDeviceLimitsProviders,
     localLiveCodexProvider,
+    isEmailName,
     maskEmailAddress,
+    maskEmailName,
     sameAccount,
     subscriptionAccountIdentity,
     withAccountDisplayNames,

@@ -413,7 +413,31 @@ test('a worker error reaches the owner with its code intact', async () => {
   FakeWorker.last().emit('message', { type: 'error', message: 'ENOSPC: no space left', code: 'ENOSPC' });
   assert.equal(seen.length, 1);
   assert.equal(seen[0].code, 'ENOSPC');
+  FakeWorker.last().emit('message', {
+    type: 'error', message: 'refused', code: 'FSEVENTS_LIMIT', directoryWatches: 4097, fileWatches: 12
+  });
+  assert.equal(seen[1].code, 'FSEVENTS_LIMIT');
+  assert.equal(seen[1].directoryWatches, 4097);
+  assert.equal(seen[1].fileWatches, 12);
 });
+
+// On macOS the worker can report the initial crawl complete before the native
+// stream is live. As in watcherNativeEvents.test.js, retry only a separate
+// probe. The actual creation and retirement checks below remain single writes.
+/** @param {string} root @param {string[]} seen */
+async function awaitNativeDelivery(root, seen) {
+  if (process.platform !== 'darwin') return;
+  const probe = path.join(root, 'nested', 'stream-probe.jsonl');
+  let nextWrite = 0;
+  assert.ok(await until(() => {
+    if (seen.includes(probe)) return true;
+    if (performance.now() >= nextWrite) {
+      fs.appendFileSync(probe, '{}\n');
+      nextWrite = performance.now() + 1500;
+    }
+    return false;
+  }), 'the native watcher did not deliver the probe from the active root');
+}
 
 test('a real worker delivers events and stops watching the old roots after a reconfigure', async () => {
   const rootA = tmpTree();
@@ -428,6 +452,7 @@ test('a real worker delivers events and stops watching the old roots after a rec
   try {
     const first = coordinator.acquire({ dirs: [rootA], clients: 'claude', usePolling: false }, handlers);
     assert.ok(await until(() => readyCount >= 1), 'worker never reported ready');
+    await awaitNativeDelivery(rootA, seen);
     fs.writeFileSync(path.join(rootA, 'nested', 'a.jsonl'), 'x');
     assert.ok(await until(() => seen.some((p) => p.endsWith('a.jsonl'))), 'no event from the worker');
 
@@ -436,6 +461,7 @@ test('a real worker delivers events and stops watching the old roots after a rec
     readyCount = 0;
     const second = coordinator.acquire({ dirs: [rootB], clients: 'claude', usePolling: false }, handlers);
     assert.ok(await until(() => readyCount >= 1), 'worker never reported ready after reconfigure');
+    await awaitNativeDelivery(rootB, seen);
 
     // The old roots must be genuinely released, not merely filtered.
     fs.writeFileSync(path.join(rootA, 'nested', 'stale.jsonl'), 'x');
@@ -519,6 +545,7 @@ test('a reconfigure issued before the first watcher is ready still lands', async
     first.close();
     const second = coordinator.acquire({ dirs: [rootB], clients: 'claude', usePolling: false }, handlers);
     assert.ok(await until(() => ready >= 1), 'the latest config never became ready');
+    await awaitNativeDelivery(rootB, seen);
 
     fs.writeFileSync(path.join(rootB, 'nested', 'fresh.jsonl'), 'x');
     assert.ok(await until(() => seen.some((p) => p.endsWith('fresh.jsonl'))), 'latest roots not watched');
@@ -669,6 +696,54 @@ test('the watch process exits when the thread that owns it is terminated', { ski
     );
   } finally {
     await owner.terminate();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the watch process caps its V8 young-generation semi-space', async () => {
+  const root = tmpTree();
+  const probePath = path.join(root, 'probe-worker.js');
+  fs.writeFileSync(probePath, `
+    const v8 = require('node:v8');
+    process.on('message', (message) => {
+      if (message?.type !== 'configure') return;
+      // Allocate transient buffers so V8 expands new_space up to its configured ceiling.
+      let sink = 0;
+      for (let i = 0; i < 4000; i += 1) sink += Buffer.alloc(4096).length;
+      const newSpace = v8.getHeapSpaceStatistics().find((space) => space.space_name === 'new_space');
+      process.send({
+        type: 'event',
+        revision: message.revision,
+        event: 'probe',
+        filePath: JSON.stringify({ execArgv: process.execArgv, newSpaceBytes: newSpace?.space_size || 0, sink })
+      });
+    });
+  `);
+  const coordinator = withoutEnv(() => createWatcherCoordinator({ workerPath: probePath }));
+  let reported = null;
+  let failed = null;
+  const host = coordinator.acquire(
+    { dirs: [root], clients: 'claude' },
+    {
+      onEvent(_event, payload) {
+        reported = JSON.parse(payload);
+      },
+      onError(error) {
+        failed = error;
+      }
+    }
+  );
+  try {
+    assert.ok(
+      await until(() => reported !== null || failed !== null, 10000),
+      'probe worker timed out'
+    );
+    if (failed) throw failed;
+    assert.ok(reported.execArgv.includes('--max-semi-space-size=4'));
+    assert.ok(reported.newSpaceBytes > 0 && reported.newSpaceBytes <= 8 * 1024 * 1024);
+  } finally {
+    host.close({ skipClose: true });
+    await until(() => !coordinator.inspect().hasWorker, 5000);
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

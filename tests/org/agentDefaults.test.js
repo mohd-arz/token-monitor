@@ -70,8 +70,8 @@ test('buildOrgAgentEnv writes the org defaults (D2, D3, D5)', () => {
 test('every org agent key is an existing, documented agent key (D11)', () => {
   const documented = fs.readFileSync(path.join(repoRoot, '.env.example'), 'utf8')
     + fs.readFileSync(path.join(repoRoot, 'docs', 'headless-agent.md'), 'utf8');
-  const agentSource = fs.readFileSync(path.join(repoRoot, 'src', 'agent', 'agent.js'), 'utf8')
-    + fs.readFileSync(path.join(repoRoot, 'src', 'shared', 'config.js'), 'utf8');
+  const agentSource = ['agent/agent.js', 'agent/settings.js', 'shared/config.js']
+    .map((file) => fs.readFileSync(path.join(repoRoot, 'src', file), 'utf8')).join('');
   const env = buildOrgAgentEnv({ personName: 'a', hostname: 'h', hubUrl: 'h', secret: 's', sharedDir: '/x' });
   for (const key of Object.keys(env)) {
     assert.ok(documented.includes(key), `${key} is not documented`);

@@ -7,9 +7,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const uploadedIcon = require('../fixtures/subscriptionIcon');
 const editor = require('../../src/electron/renderer/subscriptionEditor');
+const { configuredAccounts } = require('../../src/electron/renderer/accountIdentity');
 const currencyApi = require('../../src/shared/currency');
 const subscriptionDisplay = require('../../src/shared/subscriptionDisplay');
+const subscriptionText = require('../../src/shared/subscriptionText');
+const { manualSubscriptionAccountLabel } = require('../../src/electron/renderer/accountIdentity');
 
 const renderer = path.join(__dirname, '../../src/electron/renderer');
 const source = fs.readFileSync(path.join(renderer, 'subscriptionEditor.js'), 'utf8');
@@ -48,6 +52,64 @@ function plan(fields = {}) {
 
 const build = (fields, extra = {}) => editor.buildRecord({ fields, list: [], choices, currencyApi, today, ...extra });
 
+test('an optional custom account name is display text and can be cleared', () => {
+  const fields = plan({ provider: 'custom', customName: 'Mosaic', customAccountName: '  personal@example.com  ' });
+  const { record } = build(fields);
+  assert.equal(record.customAccountName, 'personal@example.com');
+  assert.equal(record.bindingMode, 'none');
+  assert.equal(manualSubscriptionAccountLabel(record, true), 'p***l@example.com');
+  const summary = subscriptionText.recordSummary((key) => key, currencyApi, 'en', record, today, record.customAccountName);
+  assert.equal(summary.rows.find((row) => row.key === 'account').value, 'personal@example.com');
+
+  const cleared = build({ ...fields, customAccountName: '  ' }, { editing: record, list: [record] }).record;
+  assert.equal(cleared.customAccountName, undefined);
+  assert.equal(subscriptionText.recordSummary((key) => key, currencyApi, 'en', cleared, today, '').rows.some((row) => row.key === 'account'), false);
+});
+
+test('an unbound built-in service saves an optional account name for a plan or top-up', () => {
+  const fields = plan({ customAccountName: '  a@example.com  ' });
+  const { record } = build(fields);
+  assert.equal(record.customAccountName, 'a@example.com');
+  assert.equal(record.bindingMode, 'none');
+  assert.equal(subscriptionDisplay.matchProviderAccount(record, accounts), null);
+  const summary = subscriptionText.recordSummary((key) => key, currencyApi, 'en', record, today, record.customAccountName);
+  assert.deepEqual(summary.rows.find((row) => row.key === 'account'), {
+    key: 'account', label: 'settings.subscriptions.customAccountName', value: 'a@example.com', muted: false
+  });
+
+  const topUp = build({ ...fields, kind: 'topup', topUps: [{ date: today, amountMinor: 500 }] }).record;
+  assert.equal(topUp.customAccountName, 'a@example.com');
+  assert.equal(topUp.bindingMode, 'none');
+
+  const cleared = build({ ...fields, customAccountName: '  ' }, { editing: record, list: [record] }).record;
+  assert.equal(cleared.customAccountName, undefined);
+  const linked = build({ ...fields, account: choices[0].value }, { editing: record, list: [record] }).record;
+  assert.equal(linked.customAccountName, undefined);
+  assert.equal(linked.bindingMode, 'account');
+  assert.equal(subscriptionDisplay.matchProviderAccount(linked, accounts), accounts[0]);
+});
+
+test('changing a custom service icon through one plan updates its service group', () => {
+  const custom = { provider: 'custom', customName: '🎨 Mosaic', customColor: '#6366f1' };
+  const plus = build(plan(custom)).record;
+  const lite = build(plan({ ...custom, planName: 'Lite', amount: '10' })).record;
+  const other = build(plan({ ...custom, customName: 'Metric' })).record;
+  const updatedLite = { ...lite, customIcon: uploadedIcon, customIconMonochrome: true, customColor: '#36c7ab' };
+  const saved = editor.replaceRecord([plus, lite, other], updatedLite, true, currencyApi, today);
+  assert.deepEqual(saved[0], { ...plus, customIcon: uploadedIcon, customIconMonochrome: true, customColor: '#36c7ab' });
+  assert.deepEqual(saved[1], updatedLite);
+  assert.equal(saved[2], other);
+
+  const added = build(plan({ ...custom, planName: 'Pro', amount: '30' })).record;
+  const expanded = editor.replaceRecord(saved, added, false, currencyApi, today);
+  assert.deepEqual(expanded.slice(0, 3), saved);
+  assert.deepEqual(expanded[3], { ...added, customIcon: uploadedIcon, customIconMonochrome: true, customColor: '#36c7ab' });
+
+  const reset = editor.replaceRecord(expanded, { ...updatedLite, customIcon: undefined, customIconMonochrome: undefined }, true, currencyApi, today);
+  assert.ok([reset[0], reset[1], reset[3]].every((record) => !record.customIcon && !record.customIconMonochrome));
+  assert.equal(reset[2], other);
+});
+
 test('the account picker tells two address-only accounts apart', () => {
   const value = editor.accountValue;
   // Choices are compared by these strings, so two accounts a provider reports
@@ -62,9 +124,107 @@ test('the account picker tells two address-only accounts apart', () => {
   assert.notEqual(value({ provider: 'codex', email: 'a@example.com' }), value({ provider: 'codex', accountEmail: 'b@example.com' }));
 });
 
+test('Subscriptions keeps the remembered Antigravity binding alongside anonymous quota or a different linked account', () => {
+  const local = { provider: 'antigravity', accountKey: 'local', accountEmail: 'local@example.com' };
+  const linked = { provider: 'antigravity', accountKey: 'linked', accountEmail: 'linked@example.com', status: 'ok' };
+  const anonymous = { provider: 'antigravity', accountKey: 'anonymous', accountEmail: '', status: 'ok' };
+  const saved = [{ provider: 'antigravity', bindingMode: 'account', binding: subscriptionDisplay.bindingFromAccount(local) }];
+  const configured = configuredAccounts({ antigravityLocalAccount: local });
+
+  for (const live of [linked, anonymous]) {
+    for (const configuredAccounts of [configured, []]) {
+      const choices = editor.accountChoices({ observed: [live], configured: configuredAccounts, saved });
+      assert.deepEqual(choices.map(({ provider }) => provider.accountEmail), [live.accountEmail, local.accountEmail]);
+      assert.equal(editor.boundChoice(saved[0], choices), editor.accountValue(local));
+    }
+  }
+
+  const sameLinkedAccount = configuredAccounts({
+    antigravityLocalAccount: local,
+    antigravityManagedAccounts: [{ ...local, enabled: false }]
+  });
+  assert.equal(sameLinkedAccount.length, 1);
+  assert.equal(sameLinkedAccount[0].paused, true);
+});
+
+test('the remembered Antigravity account combines with a saved binding using its old key', () => {
+  const remembered = { provider: 'antigravity', accountKey: 'new-key', accountEmail: 'local@example.com' };
+  const saved = { id: 'saved', provider: 'antigravity', kind: 'subscription', bindingMode: 'account',
+    binding: { ...subscriptionDisplay.bindingFromAccount(remembered), accountKey: 'old-key' } };
+  const configured = configuredAccounts({ antigravityLocalAccount: remembered });
+  const choices = editor.accountChoices({ configured, saved: [saved] });
+  assert.deepEqual(choices.map(choice => choice.value), [editor.accountValue(remembered)]);
+  assert.equal(editor.boundChoice(saved, choices), editor.accountValue(remembered));
+  const duplicate = build(plan({ provider: 'antigravity', account: choices[0].value }), { list: [saved], choices });
+  assert.equal(duplicate.error, 'settings.subscriptions.errorDuplicate');
+});
+
+test('editing an Antigravity subscription with an empty legacy binding preserves it until an account is chosen', () => {
+  const remembered = { provider: 'antigravity', accountKey: 'local', accountEmail: 'local@example.com' };
+  const saved = { id: 'saved', provider: 'antigravity', kind: 'subscription', bindingMode: 'account',
+    binding: subscriptionDisplay.bindingFromAccount() };
+  const configured = configuredAccounts({ antigravityLocalAccount: remembered });
+  const anonymous = { provider: 'antigravity', accountKey: 'rpc-slot', status: 'ok' };
+  const live = { ...remembered, status: 'ok' };
+  const notSignedIn = { provider: 'antigravity', source: 'cli', status: 'notConfigured' };
+  assert.deepEqual(editor.accountChoices({ observed: [notSignedIn], saved: [saved] }), []);
+  for (const observed of [[], [anonymous], [live]]) {
+    const choices = editor.accountChoices({ observed, configured, saved: [saved] });
+    const extra = { editing: saved, list: [saved], choices };
+    assert.ok(choices.every(({ provider }) => provider.accountKey));
+    const account = editor.boundChoice(saved, choices);
+    assert.equal(account, null);
+    const update = build(plan({ provider: 'antigravity', account, note: 'Updated note' }), extra);
+    assert.deepEqual(update.record.binding, saved.binding);
+    assert.equal(update.record.bindingMode, 'account');
+    assert.equal(subscriptionDisplay.matchProviderAccount(update.record, [live]), live);
+    const rebound = build(plan({ provider: 'antigravity', account: editor.accountValue(remembered) }), extra);
+    assert.deepEqual(rebound.record.binding, subscriptionDisplay.bindingFromAccount(remembered));
+    const detached = build(plan({ provider: 'antigravity' }), extra);
+    assert.equal(detached.record.bindingMode, 'none');
+  }
+});
+
+test('an Antigravity legacy binding blocks a second subscription for the sole live CLI account even with a remembered RPC account', () => {
+  const live = { provider: 'antigravity', source: 'cli', accountKey: 'device-cli', status: 'ok' };
+  const remembered = { provider: 'antigravity', accountKey: 'rpc', accountEmail: 'remembered@example.com' };
+  const saved = { id: 'saved', provider: 'antigravity', kind: 'subscription', bindingMode: 'account',
+    binding: subscriptionDisplay.bindingFromAccount() };
+  const configured = configuredAccounts({ antigravityLocalAccount: remembered });
+  const choices = editor.accountChoices({ observed: [live], configured, saved: [saved] });
+  assert.equal(choices.length, 2);
+  const duplicate = build(plan({ provider: 'antigravity', account: editor.accountValue(live) }), { list: [saved], choices });
+  assert.equal(duplicate.error, 'settings.subscriptions.errorDuplicate');
+  const rebound = build(plan({ provider: 'antigravity', account: editor.accountValue(live) }), { editing: saved, list: [saved], choices });
+  assert.deepEqual(rebound.record.binding, subscriptionDisplay.bindingFromAccount(live));
+});
+
+test('editing an Antigravity subscription after a local account switch keeps its original binding', () => {
+  const old = { provider: 'antigravity', accountKey: 'local-a', accountEmail: 'a@example.com', source: 'rpc', status: 'unavailable' };
+  const active = { ...old, accountKey: 'local-b', accountEmail: 'b@example.com', status: 'ok' };
+  const saved = {
+    id: 'saved', provider: 'antigravity', kind: 'subscription', bindingMode: 'account',
+    binding: subscriptionDisplay.bindingFromAccount(old)
+  };
+  const configured = configuredAccounts({ antigravityLocalAccount: active });
+
+  for (const observed of [[old, active], [active]]) {
+    const choices = editor.accountChoices({ observed, configured, saved: [saved] });
+    const account = editor.boundChoice(saved, choices);
+    assert.equal(account, editor.accountValue(old));
+    assert.equal(editor.recordForAccount([saved], 'antigravity', active, undefined, 'subscription', choices), null);
+
+    const extra = { editing: saved, list: [saved], choices };
+    const unchanged = build(plan({ provider: 'antigravity', account }), extra);
+    assert.deepEqual(unchanged.record.binding, saved.binding);
+    const rebound = build(plan({ provider: 'antigravity', account: editor.accountValue(active) }), extra);
+    assert.deepEqual(rebound.record.binding, subscriptionDisplay.bindingFromAccount(active));
+  }
+});
+
 test('one account holds one record of each kind', () => {
   const existing = [{ id: 's1', provider: 'codex', kind: 'subscription', binding: { accountEmail: 'b@example.com' } }];
-  const clash = (target, excludeId, kind) => editor.recordForAccount(existing, 'codex', target, excludeId, kind, accounts)?.id || null;
+  const clash = (target, excludeId, kind) => editor.recordForAccount(existing, 'codex', target, excludeId, kind, choices)?.id || null;
 
   assert.equal(clash(accounts[1]), 's1');
   // A sibling account is free, and editing the record does not clash with itself.
@@ -289,8 +449,9 @@ test('a save shows why it failed, and closes only the form that sent it', () => 
   // Back on the page after a delete, focus goes to Add; a background redraw
   // keeps it where it was; one account key counts once.
   assert.match(appSource, /const row = editingId \? subscriptionEditedRow\(editingId\) : null;\s*if \(row && row\.getClientRects\?\.\(\)\.length !== 0\) return row;\s*return els\.subscriptionsPanel\?\.querySelector\(/);
-  assert.match(appSource, /panel\.replaceChildren\(frag\);\s*panel\.scrollTop = scrollTop;\s*if \(activeClass\) \{/);
-  assert.match(appSource, /const hadFocus = panel\.contains\(document\.activeElement\);\s*panel\.replaceChildren\(frag\);\s*if \(hadFocus\) add\.focus\(\{ preventScroll: true \}\);/);
+  const widget = fs.readFileSync(path.join(renderer, 'subscriptions/widgetView.js'), 'utf8');
+  assert.match(widget, /panel\.replaceChildren\(frag\);\s*panel\.scrollTop = scrollTop;\s*if \(activeClass\) \{/);
+  assert.match(widget, /const hadFocus = panel\.contains\(document\.activeElement\);\s*panel\.replaceChildren\(frag\);\s*if \(hadFocus\) add\.focus\(\{ preventScroll: true \}\);/);
   const accountIdentitySource = fs.readFileSync(path.join(renderer, 'accountIdentity.js'), 'utf8');
   assert.match(accountIdentitySource, /return binding\.accountKey\s*\?\s*`key\\0\$\{binding\.accountKey\}`\s*:/);
   assert.match(appSource, /accountIdentityApi\.groupSubscriptionAccountPeers\(/);
@@ -356,4 +517,135 @@ test('saving through the editor keeps a renewal already paid on its moved date',
   assert.match(source, /const passedOverride = Boolean\(storedOverride && storedOverride <= today\);\s*carriedOverride = passedOverride \? storedOverride : '';/);
   assert.match(source, /if \(!earlierOpen && renewing\) \{\s*carriedOverride = '';\s*const current = draft\.periods\[periodIndex\(\)\];\s*if \(current\) current\.nextRenewalOverride = null;/);
   assert.match(source, /date: autoRenew \? \(effectiveRenewalOverride\(String\(startDateInput\.value \|\| ''\)\.trim\(\)\) \|\| ''\) : dateInput\.value/);
+});
+
+// The real editor on the shared DOM model, opened on one saved record.
+function mountEditor(t, record, options = {}) {
+  const document = require('./accountOwnerDom.fixture.cjs').createDocument();
+  const createElement = document.createElement;
+  // The editor places two nodes with after(), which the shared model lacks.
+  document.createElement = (tag) => {
+    const node = createElement(tag);
+    node.after = (next) => node.parentElement.insertBefore(next, node.parentElement.children[node.parentElement.children.indexOf(node) + 1] || null);
+    return node;
+  };
+  const previous = global.document;
+  global.document = document;
+  t.after(() => { global.document = previous; });
+
+  editor.mount(document.root, {
+    t: (key) => key,
+    currencyApi,
+    locale: 'en',
+    start: { id: record.id },
+    providers: ['claude'],
+    getList: () => [record],
+    getChoices: () => [],
+    tile: () => document.createElement('span'),
+    colorPicker: { setSwatch() {}, close() {} },
+    serviceColor: () => '#000000',
+    prefersReducedMotion: () => true,
+    ...options
+  });
+  return { document };
+}
+
+test('a date row reads as app text, and its button opens the picker', (t) => {
+  const record = subscriptionDisplay.normalizeSubscription({
+    id: 'fixture', provider: 'claude', bindingMode: 'none', planName: 'Pro', amountMinor: 2000, currency: 'USD', startDate: '2025-01-05'
+  });
+  const { document } = mountEditor(t, record);
+
+  const nodes = [...document.root.walk()];
+  const inputs = nodes.filter((node) => node.type === 'date');
+  assert.equal(inputs.length, 3, 'first charge, next charge and top-up date');
+  const [start, renewal, topUp] = inputs.map((input) => {
+    const button = input.parentElement.children.find((node) => node.tagName === 'button');
+    assert.ok(button, 'each date shows in a button beside its input');
+    assert.equal(input.tabIndex, -1);
+    assert.equal(input.getAttribute('aria-hidden'), 'true');
+    let opened = 0;
+    input.showPicker = () => { opened += 1; };
+    return { input, button, opened: () => opened };
+  });
+
+  for (const { input } of [start, topUp]) {
+    const group = input.parentElement.parentElement;
+    assert.ok(group.classList.contains('subs-editor-date-group'));
+    assert.ok(group.parentElement.classList.contains('is-date'));
+  }
+  // The automatic date can wrap separately while the picker and Auto stay together.
+  const actions = renewal.input.parentElement.parentElement;
+  assert.ok(actions.classList.contains('subs-editor-date-actions'));
+  const renewalGroup = actions.parentElement;
+  assert.ok(renewalGroup.classList.contains('subs-editor-date-group'));
+  assert.ok(renewalGroup.parentElement.classList.contains('is-date'));
+  const [automaticDate, groupedActions] = renewalGroup.children;
+  assert.ok(automaticDate.classList.contains('subs-sheet-value'));
+  assert.equal(groupedActions, actions);
+  assert.equal(actions.children[1].textContent, 'subscriptions.editor.autoReset');
+
+  const shown = subscriptionText.dateText('en', '2025-01-05');
+  assert.equal(start.button.textContent, shown);
+  assert.equal(start.button.getAttribute('aria-label'), `settings.subscriptions.startDate · ${shown}`);
+  assert.equal(topUp.button.textContent, subscriptionText.dateText('en', subscriptionDisplay.todayString()));
+  // The form has room for the whole date, this year's included.
+  assert.ok(topUp.button.textContent.includes(subscriptionDisplay.todayString().slice(0, 4)));
+  start.button.click();
+  assert.equal(start.opened(), 1);
+
+  // An automatic renewal offers Set, which opens the picker at once instead of
+  // revealing an empty field.
+  const reset = () => [...document.root.walk()].find((node) => node.textContent === 'subscriptions.editor.autoReset');
+  assert.equal(renewal.button.textContent, 'subscriptions.editor.setDate');
+  assert.ok(reset().classList.contains('hidden'));
+  renewal.button.click();
+  assert.equal(renewal.opened(), 1);
+  assert.equal(renewal.button.textContent, 'subscriptions.editor.setDate');
+
+  // A picked date shows the same way, and Auto puts the row back.
+  renewal.input.value = '2099-01-09';
+  renewal.input.listeners.change({ target: renewal.input });
+  assert.equal(renewal.button.textContent, subscriptionText.dateText('en', '2099-01-09'));
+  assert.ok(!reset().classList.contains('hidden'));
+  reset().click();
+  assert.equal(renewal.button.textContent, 'subscriptions.editor.setDate');
+  assert.ok(reset().classList.contains('hidden'));
+});
+
+test('Auto stays offered while a passed renewal date still drives the schedule', async (t) => {
+  const open = (fields, options) => {
+    const record = subscriptionDisplay.normalizeSubscription({
+      id: 'fixture', provider: 'claude', bindingMode: 'none', planName: 'Pro', amountMinor: 2000, currency: 'USD', startDate: '2025-01-05', ...fields
+    });
+    const { document } = mountEditor(t, record, options);
+    const find = (match) => [...document.root.walk()].find(match);
+    const input = [...document.root.walk()].filter((node) => node.type === 'date')[1];
+    const actions = input.parentElement.parentElement;
+    const [auto] = actions.parentElement.children;
+    const [, reset] = actions.children;
+    return { find, input, auto, reset, hidden: (node) => node.classList.contains('hidden') };
+  };
+
+  // A renewal date that has passed leaves the field empty, but the schedule runs from it.
+  let saved;
+  const carried = open({ nextRenewalOverride: '2025-02-10' }, { save: async (list) => { saved = list; return true; }, close() {} });
+  assert.equal(carried.input.value, '');
+  assert.equal(carried.auto.textContent, 'subscriptions.editor.autoDate');
+  assert.ok(!carried.hidden(carried.auto));
+  assert.ok(!carried.hidden(carried.reset), 'Auto can clear the carried date');
+  carried.reset.click();
+  assert.ok(carried.hidden(carried.reset));
+  carried.find((node) => node.tagName === 'button' && node.textContent === 'subscriptions.summary.edit').click();
+  await carried.find((node) => node.tagName === 'form').listeners.submit({ preventDefault() {} });
+  assert.equal(saved[0].nextRenewalOverride, null);
+  assert.equal(saved[0].periods[0].nextRenewalOverride, null);
+
+  const automatic = open({});
+  assert.ok(automatic.hidden(automatic.reset));
+
+  const picked = open({ nextRenewalOverride: '2099-01-09' });
+  assert.equal(picked.input.value, '2099-01-09');
+  assert.ok(picked.hidden(picked.auto));
+  assert.ok(!picked.hidden(picked.reset));
 });

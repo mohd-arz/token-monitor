@@ -195,6 +195,7 @@
       resetCreditsNode,
       resetForecast,
       settings,
+      soleAccountTitle: accountScope.soleAccountTitle,
       spendWindow,
       subscriptionAccounts,
       subscriptionForProvider,
@@ -682,13 +683,12 @@
     const display = creditsWindow.creditsDisplay;
     const explicitDisplay = display === 'percent' || display === 'balance';
     const total = creditsWindow.limit;
-    const percentDisplay = display === 'percent' && creditsWindow.showMeter !== false
-      && Number.isFinite(total) && total > 0 && amount >= 0 && amount <= total;
-    const remainingPercent = percentDisplay ? amount / total * 100 : null;
+    const remainingPercent = creditsMeterPercent(provider, creditsWindow, { respectDisplay: true });
+    const percentDisplay = explicitDisplay && remainingPercent !== null;
     const displayWindow = explicitDisplay
       ? { ...creditsWindow, showMeter: percentDisplay, remainingPercent,
         usedPercent: percentDisplay ? 100 - remainingPercent : null }
-      : { ...creditsWindow, remainingPercent: creditsMeterPercent(provider, creditsWindow) };
+      : { ...creditsWindow, remainingPercent };
     const currency = creditsCurrency(provider, creditsWindow);
     const detailAmount = settings()?.showLimitUsed ? total - amount : amount;
     const balanceNode = limitWindowNode(
@@ -1430,6 +1430,10 @@
   // passing a different set.
   function renderLimitProviderGroup(providerId, label, providers, color) {
     const owner = windowOwners[providerId];
+    providers = owner?.filterGroupProviders?.(providers) || providers;
+    if (providers.length === 1 && !owner?.groupPlanText?.(providers)) {
+      return renderLimitProviderSolo(providerId, label, providers[0], color);
+    }
     const custom = owner?.renderGroup?.(label, providers, color);
     if (custom) return custom;
     const policy = owner?.groupPolicy || (() => ({}));
@@ -1861,6 +1865,7 @@
     limitProviderMeta,
     limitProviderPlan,
     limitStatusLabel,
+    soleAccountTitle: accountScope.soleAccountTitle,
     renderLimitProviderGroup,
     renderLimitProviderHead,
     limitRowShape,

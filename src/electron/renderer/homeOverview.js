@@ -130,6 +130,12 @@
         : window);
   }
 
+  function limitStatusPercent(window) {
+    // A non-positive plugin balance is exhausted even when its meter is hidden.
+    const exhausted = window.creditsDisplay && Number.isFinite(window.remaining) && window.remaining <= 0;
+    return window.remainingPercent ?? (exhausted ? 0 : null);
+  }
+
   function limitWarning(remainingPercent) {
     if (!Number.isFinite(remainingPercent)) return null;
     if (remainingPercent <= 0) return 'exhausted';
@@ -172,13 +178,15 @@
               // here rather than read off the wire.
               remainingPercent: credits
                 ? balanceDisplay.creditsMeterPercent(account, window, {
-                  inferBalance: (providerId !== 'ollama' && providerId !== 'codex') || window.showMeter !== false
+                  inferBalance: (providerId !== 'ollama' && providerId !== 'codex') || window.showMeter !== false,
+                  respectDisplay: true
                 })
                 : remainingPercent(window),
               remaining: credits
                 ? balanceDisplay.creditsAmount(account, window)
                 : finiteNumber(window.remaining),
               currency: credits ? balanceDisplay.creditsCurrency(account, window) : '',
+              ...(credits && window.creditsDisplay ? { creditsDisplay: window.creditsDisplay } : {}),
               resetsAt: window.resetsAt,
               ...(window.boundaryKind ? { boundaryKind: window.boundaryKind } : {}),
               ...(finiteNumber(window.windowMinutes) != null ? { windowMinutes: finiteNumber(window.windowMinutes) } : {}),
@@ -218,7 +226,7 @@
           name: account.name || '',
           plan: account.plan || '',
           color: account.color || '',
-          lowestRemaining: Math.min(...shownWindows.map((window) => window.remainingPercent ?? 100)),
+          lowestRemaining: Math.min(...shownWindows.map((window) => limitStatusPercent(window) ?? 100)),
           ...(resetCount > 0 ? { resetCount } : {}),
           windows: shownWindows,
           index
@@ -575,6 +583,7 @@
   // the user is following the end, otherwise their saved offset clamped to the
   // current overflow. Callers re-run this from a ResizeObserver so the measurement
   // is taken after layout settles, not from a too-early requestAnimationFrame.
+  /** @param {{scrollWidth?: number, clientWidth?: number, followEnd?: boolean, savedLeft?: number|null}} [layout] */
   function homeActivityScrollTarget({ scrollWidth, clientWidth, followEnd, savedLeft } = {}) {
     const max = maxScrollLeft(scrollWidth, clientWidth);
     if (followEnd || savedLeft == null) return max;
@@ -586,6 +595,7 @@
   // Turn an observed scroll position into the state we persist. Returns null when
   // the heatmap has not overflowed yet (panel hidden or layout not settled), so a
   // bogus 0 measured too early can never overwrite a real saved/follow-end value.
+  /** @param {{scrollLeft?: number, scrollWidth?: number, clientWidth?: number, endThreshold?: number}} [layout] */
   function homeActivityScrollRecord({ scrollLeft, scrollWidth, clientWidth, endThreshold = 2 } = {}) {
     const max = maxScrollLeft(scrollWidth, clientWidth);
     if (max <= 0) return null;
@@ -617,6 +627,7 @@
     homeActivityScrollTarget,
     homeActivityScrollRecord,
     homeActiveDaysPresentation,
+    limitStatusPercent,
     limitWarning,
     limitWindowPaceRemainingPercent,
     remainingPercent,

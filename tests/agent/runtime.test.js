@@ -38,11 +38,29 @@ function runtimeHarness() {
   return {
     deps,
     limitsRefresh,
-    limitsUpdate: (summary) => limitsDeps.onUpdate(summary),
+    limitsUpdate: (summary, deferUpload = true) => limitsDeps.onUpdate(summary, { deferUpload }),
     usageError: (error) => usageOptions.onError(error, 'startup'),
     usageUpdate: (summary) => usageOptions.onUpdate(summary, 'startup')
   };
 }
+
+test('agent shutdown waits for the restart anchor queued by stop', async () => {
+  const { deps } = runtimeHarness();
+  const write = deferred();
+  const events = [];
+  deps.deviceRuntimeDeps.createUsageRuntime = () => ({
+    stop() { events.push('queued'); },
+    whenIdle() { events.push('waiting'); return write.promise; }
+  });
+  const runtime = runAgent({}, deps);
+  runtime.stop();
+  const idle = runtime.whenIdle().then(() => events.push('idle'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, ['queued', 'waiting']);
+  write.resolve();
+  await idle;
+  assert.deepEqual(events, ['queued', 'waiting', 'idle']);
+});
 
 function usageSummary(tokens = 1) {
   return {
@@ -66,6 +84,8 @@ test('agent once waits for the initial Amp import before uploading usage', { tim
     onRuntime: instance => { runtime = instance; },
     usageOptions: {
       clients: 'amp', deviceId: 'amp-once', allTimeSince: '2020-01-01', historyEnabled: false,
+      // As the one-shot agent does: the anchor lives in the real data folder, shared with the desktop app.
+      anchorPersistenceEnabled: false,
       async runAmpSync() {
         started.resolve();
         await release.promise;
@@ -151,6 +171,46 @@ test('long-running agent reports one owned error for a failed delivery', async (
   runtime.stop();
 });
 
+test('long-running agent batches limits uploads while keeping usage delivery immediate', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const harness = runtimeHarness();
+  const delivered = [];
+  const runtime = runAgent({ deliver: async (record) => delivered.push(record) }, harness.deps);
+  t.after(() => runtime.stop());
+
+  harness.usageUpdate(usageSummary(10));
+  await runtime.flush();
+  for (const time of ['first', 'middle', 'latest']) {
+    harness.limitsUpdate({ updatedAt: time, providers: [] });
+    await new Promise(setImmediate);
+    t.mock.timers.tick(400);
+  }
+  assert.equal(delivered.length, 1);
+  t.mock.timers.tick(600);
+  await new Promise(setImmediate);
+  assert.equal(delivered.length, 2);
+  assert.equal(delivered[1].limits.updatedAt, 'latest');
+
+  harness.limitsUpdate({ updatedAt: 'next', providers: [] });
+  harness.usageUpdate(usageSummary(11));
+  await new Promise(setImmediate);
+  assert.equal(delivered.length, 3);
+  assert.equal(delivered[2].today.totalTokens, 11);
+  assert.equal(delivered[2].limits.updatedAt, 'next');
+  t.mock.timers.tick(3000);
+  await new Promise(setImmediate);
+  assert.equal(delivered.length, 3);
+
+  harness.limitsUpdate({ updatedAt: 'waiting', providers: [] });
+  harness.limitsUpdate({ updatedAt: 'cleared', providers: [] }, false);
+  await new Promise(setImmediate);
+  assert.equal(delivered.length, 4);
+  assert.equal(delivered[3].limits.updatedAt, 'cleared');
+  t.mock.timers.tick(3000);
+  await new Promise(setImmediate);
+  assert.equal(delivered.length, 4);
+});
+
 test('normal once posts usage immediately and a changed limits record second', async () => {
   const harness = runtimeHarness();
   const delivered = [];
@@ -234,4 +294,39 @@ test('headless runtime observes status with usage scans without a local activity
   assert.equal(configured.usageOptions.sessionActivityPolling, false);
   assert.equal(configured.usageOptions.clients, 'claude,codex');
   runtime.stop();
+});
+
+test('agent once waits for slow WSL usage before delivering its only snapshot', { timeout: 15000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const started = deferred(), release = deferred();
+  const delivered = [];
+  const agent = runAgentOnce({
+    envelope: { deviceId: 'wsl-once' },
+    usageOptions: {
+      clients: 'gemini', deviceId: 'wsl-once', allTimeSince: '2020-01-01', historyEnabled: false,
+      anchorPersistenceEnabled: false, wslScanEnabled: true, probeWslState: () => 'ok',
+      runTokscale: async () => ({ entries: [] }),
+      async collectWslUsage() {
+        started.resolve();
+        await release.promise;
+        const period = { ...require('../../src/shared/usage').emptyPeriod(), totalTokens: 9, clients: { gemini: 9 } };
+        return { bundle: { today: period, month: period, allTime: period }, detected: ['gemini'] };
+      }
+    },
+    deliver: record => { delivered.push(record); }
+  }, { deviceRuntimeDeps: {
+    createUsageRuntime: startCollector,
+    createLimitsRuntime: () => ({ refresh: () => null, stop() {} })
+  } });
+  try {
+    await started.promise;
+    t.mock.timers.tick(5000);
+    await new Promise(setImmediate);
+    assert.equal(delivered.length, 0);
+  } finally {
+    release.resolve();
+    await agent;
+  }
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].today.totalTokens, 9);
 });

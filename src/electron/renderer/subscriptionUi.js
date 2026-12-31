@@ -11,6 +11,7 @@
   if (root) root.TokenMonitorSubscriptionUi = api;
 })(typeof window !== 'undefined' ? window : globalThis, function createSubscriptionUi() {
   const SVG_NS = 'http://www.w3.org/2000/svg';
+  const graphemes = new Intl.Segmenter();
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -39,21 +40,40 @@
     return luminance < 0.045 ? '' : `#${rgb.map((c) => c.toString(16).padStart(2, '0')).join('')}`;
   }
 
-  function setBrand(node, color) {
-    const brand = usableBrandColor(color);
+  function setBrand(node, color, custom = false) {
+    const brand = serviceBrandColor(color, custom);
     if (brand) node.style.setProperty('--sub-brand', brand);
     else node.classList.add('is-ink');
     return node;
   }
 
-  // The service's glyph on a quiet tint of its brand. Without a glyph (a custom
-  // service, or icons turned off) the tile carries the name's first letter.
-  function brandTile({ iconClass = '', color = '', label = '', size = 'md' } = {}) {
+  // Explicit custom colors also work near black. Built-in near-black brands
+  // still use the existing neutral treatment.
+  function serviceBrandColor(color, custom = false) {
+    return custom && /^#[0-9a-f]{6}$/i.test(color) ? color : usableBrandColor(color);
+  }
+
+  // The service's glyph on a quiet tint of its brand, with its first grapheme
+  // as the fallback when it has no glyph.
+  function brandTile({ iconClass = '', customIcon = '', customIconMonochrome = false, color = '', customColor = false, label = '', size = 'md' } = {}) {
     const tile = el('span', `subs-tile subs-tile--${size}`);
     tile.setAttribute('aria-hidden', 'true');
-    setBrand(tile, color);
+    setBrand(tile, color, customColor);
+    const initial = () => el('span', 'subs-tile-initial',
+      graphemes.segment(String(label || '?').trim())[Symbol.iterator]().next().value?.segment?.toUpperCase() || '?');
     if (iconClass) tile.append(el('span', `subs-tile-glyph ${iconClass}`));
-    else tile.append(el('span', 'subs-tile-initial', String(label || '?').trim().charAt(0).toUpperCase() || '?'));
+    else if (customIcon.startsWith('data:image/png;base64,')) {
+      const image = el('img', 'subs-tile-image');
+      image.alt = '';
+      const logo = customIconMonochrome ? el('span', 'subs-tile-image-mask') : image;
+      if (customIconMonochrome) {
+        logo.style.maskImage = `url(${JSON.stringify(customIcon)})`;
+        logo.append(image);
+      }
+      image.addEventListener('error', () => logo.replaceWith(initial()), { once: true });
+      image.src = customIcon;
+      tile.append(logo);
+    } else tile.append(initial());
     return tile;
   }
 
@@ -120,7 +140,7 @@
       if (!(segment.weight > 0)) continue;
       const part = el('span', 'subs-share-seg');
       part.style.flexGrow = String(segment.weight);
-      setBrand(part, segment.color);
+      setBrand(part, segment.color, segment.customColor);
       bar.append(part);
     }
     return bar;
@@ -129,6 +149,10 @@
   // Months as columns, each stacked by service in its brand colour. Only the
   // current month carries its figure; the others show theirs on hover or focus,
   // so a year of bars stays a shape rather than a wall of numbers.
+  /**
+   * @param {{columns?: {value: number, valueText: string, label: string, current: boolean,
+   *   segments: {weight: number, color: string, customColor: boolean}[]}[], ariaLabel?: string}} [options]
+   */
   function spendBars({ columns = [], ariaLabel = '' } = {}) {
     const chart = el('div', 'subs-bars');
     if (ariaLabel) {
@@ -146,7 +170,7 @@
         if (!(segment.weight > 0)) continue;
         const part = el('span', 'subs-bars-seg');
         part.style.flexGrow = String(segment.weight);
-        setBrand(part, segment.color);
+        setBrand(part, segment.color, segment.customColor);
         stack.append(part);
       }
       track.append(stack);
@@ -158,6 +182,10 @@
 
   // The next few weeks as a line: today at the left, a pin per charge day.
   // Charges a day or two apart share a pin so tiles never collide.
+  /**
+   * @param {{items?: {days: number, urgent: boolean, tiles: HTMLElement[]}[], horizonDays?: number,
+   *   todayLabel?: string, ticks?: {days: number, label: string}[], ariaLabel?: string}} [options]
+   */
   function runway({ items = [], horizonDays = 30, todayLabel = '', ticks = [], ariaLabel = '' } = {}) {
     const track = el('div', 'subs-runway');
     if (ariaLabel) {
@@ -339,6 +367,10 @@
   }
 
   // Buttons acting as a radio group, for choices short enough to sit side by side.
+  /**
+   * @param {{ options?: {value: string, label: string}[], value?: string,
+   *   onChange?: ((value: string) => void) | null, label?: string, className?: string }} [config]
+   */
   function segmented({ options = [], value = '', onChange = null, label = '', className = '' } = {}) {
     const group = el('div', `subs-seg${className ? ` ${className}` : ''}`);
     group.setAttribute('role', 'radiogroup');
@@ -452,8 +484,8 @@
     return button.classList.contains('is-record') ? 1 : 0;
   }
 
-  // Shows or hides a block by easing its height on the accordion timing used
-  // across the app (250 ms, standard curve), instead of cutting. The `.hidden`
+  // The Dashboard supplies its card timing. Other callers use the standard
+  // accordion timing (250 ms, standard curve). The `.hidden`
   // class stays the source of truth; a reversal mid-way starts from where the
   // block is. Inside a flex or grid column the parent's gap opens with it.
   //
@@ -464,7 +496,8 @@
   // on screen when asked, before rows are moved out of it. A block being shown
   // loses `.hidden` at once, so it can take focus straight away.
   const reveals = new WeakMap();
-  function reveal(node, show, { animate = true } = {}) {
+  const accordionTiming = { duration: 250, easing: 'cubic-bezier(0.4, 0, 0.2, 1)' };
+  function reveal(node, show, { animate = true, timing = accordionTiming } = {}) {
     const running = reveals.get(node);
     const visible = running ? running.show : !node.classList.contains('hidden');
     if (visible === show) return;
@@ -486,7 +519,7 @@
       ? { height: `${node.getBoundingClientRect().height}px`, opacity: style.opacity, marginTop: style.marginTop, marginBottom: style.marginBottom, paddingTop: style.paddingTop, paddingBottom: style.paddingBottom, borderTopWidth: style.borderTopWidth, borderBottomWidth: style.borderBottomWidth }
       : null;
     running?.animation.cancel();
-    const entry = { show, from, wasVisible: !node.classList.contains('hidden'), animation: null };
+    const entry = { show, from, timing, wasVisible: !node.classList.contains('hidden'), animation: null };
     if (show) node.classList.remove('hidden');
     reveals.set(node, entry);
     queueMicrotask(() => playReveal(node, entry, window));
@@ -526,8 +559,7 @@
     const closed = { ...frame, ...closedBox, height: '0px', opacity: 0, marginTop: `${margin - gapAbove}px`, marginBottom: `${marginBottom - gapBelow}px` };
     const open = { ...frame, ...openBox, height: `${node.getBoundingClientRect().height}px`, opacity: 1, marginTop: `${margin}px`, marginBottom: `${marginBottom}px` };
     const animation = node.animate([{ ...(show ? closed : open), ...from }, show ? open : closed], {
-      duration: 250,
-      easing: 'cubic-bezier(0.4, 0, 0.2, 1)',
+      ...entry.timing,
       fill: 'forwards'
     });
     entry.animation = animation;
@@ -543,6 +575,10 @@
   // disclosure chevron; the rows ease open and shut through `reveal` rather
   // than the page being redrawn. The caller places both nodes and keeps the
   // open state across redraws through `onToggle`.
+  /**
+   * @param {{label?: string, lead?: HTMLElement|null, open?: boolean, className?: string,
+   *   onToggle?: ((open: boolean) => void)|null, reducedMotion?: (() => boolean)|null}} [options]
+   */
   function foldSection({ label = '', lead = null, open = false, className = '', onToggle = null, reducedMotion = null } = {}) {
     const toggle = el('button', `subs-fold${className ? ` ${className}` : ''}`);
     toggle.type = 'button';
@@ -614,6 +650,7 @@
     summarySheet,
     tileStack,
     usableBrandColor,
+    serviceBrandColor,
     weekdayLabels
   };
 });

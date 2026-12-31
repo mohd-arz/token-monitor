@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const png = require('../fixtures/subscriptionIcon');
 
 const subscriptions = require('../../src/shared/subscriptionDisplay');
 const currency = require('../../src/shared/currency');
@@ -287,6 +288,28 @@ test('WorkBuddy stable context bindings never heal onto a sibling with matching 
   assert.equal(matchProviderAccount(sub, [sibling]), null);
   const unavailable = { ...sibling, accountKey: 'saved-c', status: 'notConfigured' };
   assert.equal(matchProviderAccount(sub, [sibling, unavailable]), unavailable);
+});
+
+test('Antigravity subscriptions keep their saved identity when only a different account is live', () => {
+  const old = { provider: 'antigravity', accountKey: 'saved', accountName: 'Work', accountEmail: 'work@example.com' };
+  const sibling = { ...old, accountKey: 'different', accountEmail: 'other@example.com' };
+  const sameEmail = { ...old, accountKey: 'legacy-key' };
+  const sub = subscription({ provider: 'antigravity', binding: bindingFromAccount(old) });
+  assert.equal(matchProviderAccount(sub, [sibling]), null);
+  assert.equal(matchProviderAccount(sub, [sibling, old]), old);
+  assert.equal(matchProviderAccount(sub, [sameEmail]), sameEmail);
+
+  const keyOnly = subscription({ provider: 'antigravity', binding: { accountKey: old.accountKey } });
+  const emailOnly = subscription({ provider: 'antigravity', binding: { accountEmail: old.accountEmail } });
+  for (const saved of [keyOnly, emailOnly]) {
+    assert.equal(matchProviderAccount(saved, [sibling]), null);
+    assert.equal(matchProviderAccount(saved, [sibling, old]), old);
+  }
+
+  const profileOnly = subscription({ provider: 'antigravity', binding: { profileName: 'Work' } });
+  assert.equal(matchProviderAccount(profileOnly, [{ ...sibling, accountName: 'Other' }]), null);
+  assert.equal(matchProviderAccount(profileOnly, [old]), old);
+  assert.equal(matchProviderAccount(profileOnly, [old, sibling]), null);
 });
 
 test('needsRebinding only fires on a genuine ambiguity', () => {
@@ -588,6 +611,24 @@ test('a currency with no exchange rate is not silently reinterpreted as USD', ()
     ).subscriptions[0].currency,
     'HKD'
   );
+});
+
+test('custom service icons only accept bounded PNG thumbnails', () => {
+  const record = { id: 'mosaic', provider: 'custom', customName: 'Mosaic', startDate: '2026-05-31' };
+  for (const icon of ['', 'symbol:zap', 'emoji:🎨', 'data:image/svg+xml;base64,PHN2Zz4=', 'https://example.com/logo.png',
+    png.replace('AAAEAAAABA', 'AAACAAAABA'), png + 'A'.repeat(24 * 1024),
+    png.slice(0, 'data:image/png;base64,'.length + 48), png.slice(0, -16)]) {
+    const normalized = normalizeSubscription({ ...record, customIcon: icon, customIconMonochrome: true });
+    assert.equal(normalized.customIcon, undefined);
+    assert.equal(normalized.customIconMonochrome, undefined);
+  }
+  assert.equal(normalizeSubscription({ ...record, provider: 'codex', customIcon: png }).customIcon, undefined);
+  assert.equal(normalizeSubscription({ ...record, customIcon: png }).customIconMonochrome, undefined);
+  assert.equal(normalizeSubscription({ ...record, customIcon: png, customIconMonochrome: 'true' }).customIconMonochrome, undefined);
+  const stored = subscriptions.subscriptionDocument([{ ...record, customIcon: png, customIconMonochrome: true }]);
+  assert.equal(stored.version, 2);
+  assert.equal(stored.subscriptions[0].customIcon, png);
+  assert.equal(stored.subscriptions[0].customIconMonochrome, true);
 });
 
 test('explicitly unbound subscriptions and custom services never hijack a sole provider account', () => {

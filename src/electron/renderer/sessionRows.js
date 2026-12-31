@@ -15,6 +15,10 @@
   const sessionLive = typeof module === 'object' && module.exports
     ? require('../../shared/sessionLive')
     : root?.TokenMonitorSessionLive;
+  const {
+    formatNumber, validDate, compactSessionTime, sessionModelLabel, messageLabel,
+    sessionTokenRate, tokenRateLabel, sessionCacheHitPercent, cacheHitLabel
+  } = sessionLive;
   const sessionActivityState = sessionLive.sessionActivityState;
   const sessionContextForRow = sessionLive.sessionContextForRow;
   const isGrokBotSession = sessionLive.isGrokBotSession;
@@ -165,38 +169,10 @@
     return Number.isFinite(n) ? n : 0;
   }
 
-  function formatNumber(value) {
-    return Math.round(finiteNumber(value)).toLocaleString('en-US');
-  }
-
   function stableColor(value, colors = fallbackColors) {
     let hash = 0;
     for (const char of String(value || '')) hash = ((hash << 5) - hash + char.charCodeAt(0)) | 0;
     return colors[Math.abs(hash) % colors.length] || fallbackColors[0];
-  }
-
-  function pad2(value) {
-    return String(value).padStart(2, '0');
-  }
-
-  function validDate(value) {
-    const date = value ? new Date(value) : null;
-    return date && !Number.isNaN(date.getTime()) ? date : null;
-  }
-
-  function sameLocalDay(a, b) {
-    return a.getFullYear() === b.getFullYear()
-      && a.getMonth() === b.getMonth()
-      && a.getDate() === b.getDate();
-  }
-
-  function compactSessionTime(value, now = new Date()) {
-    const date = validDate(value);
-    if (!date) return '';
-    const time = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
-    return sameLocalDay(date, now)
-      ? time
-      : `${pad2(date.getMonth() + 1)}/${pad2(date.getDate())} ${time}`;
   }
 
   function sessionIds(id) {
@@ -224,21 +200,6 @@
     if (typeof canonical === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(canonical)) return canonical;
     const candidates = sessionIds(id);
     return candidates.length === 1 ? candidates[0] : '';
-  }
-
-  function sessionModelLabel(session) {
-    const models = Object.entries(session?.models || {})
-      .filter(([, value]) => finiteNumber(value) > 0)
-      .map(([model]) => model)
-      .sort();
-    const latest = textValue((session?.groupRows?.[0] || session)?.latestModel);
-    if (latest) {
-      const others = models.filter(model => model !== latest).length;
-      return `${latest}${others ? ` +${others}` : ''}`;
-    }
-    if (models.length === 0) return '';
-    if (models.length === 1) return models[0];
-    return `${models.length} models`;
   }
 
   // The rows a session model label opens on hover: every model behind the count,
@@ -364,23 +325,6 @@
     };
   }
 
-  function messageLabel(session) {
-    const count = finiteNumber(session?.messageCount);
-    if (count <= 0) return '';
-    // A session's "message count" is tokscale's count of usage-bearing replies,
-    // not conversation messages: Claude writes one API response as several
-    // content-block lines de-duplicated by message id, and Codex counts
-    // token_count events. `calls` is what the number actually is (a request
-    // count) and keeps this row a spending readout rather than a transcript
-    // readout; Session Detail resolves the same records into "turns" and
-    // Reply #N instead, because it has the boundaries to group them by.
-    // Deliberately NOT localized, matching the Limits view's fixed English
-    // wording: this is a billing unit, and a translated counter reads as a
-    // different measure in each locale (the Chinese candidates all read as
-    // something closer to "invocations" than to billable calls).
-    return `${formatNumber(count)} ${count === 1 ? 'call' : 'calls'}`;
-  }
-
   // Preserve raw counters on presentation rows so a family divides only after
   // summing its disjoint accounting members. Clamp timed output per member:
   // untimed or malformed output must not borrow another member's duration.
@@ -398,45 +342,6 @@
       timedDurationMs,
       cacheReported: session?.cacheReported === true
     };
-  }
-
-  // The session's own generation speed: the footer's tok/s ratio over just
-  // this session's timed entries. A client that reports no durations leaves
-  // both counters at 0 and the row without a reading.
-  function sessionTokenRate(session) {
-    const durationMs = finiteNumber(session?.timedDurationMs);
-    const output = Math.min(
-      Math.max(0, finiteNumber(session?.outputTokens)),
-      Math.max(0, finiteNumber(session?.timedOutputTokens))
-    );
-    return durationMs > 0 && output > 0 ? output * 1000 / durationMs : 0;
-  }
-
-  // Not localized, like the footer's rate and `calls`: tok/s is a unit.
-  function tokenRateLabel(session) {
-    const rate = Math.round(sessionTokenRate(session));
-    return rate > 0 ? `${formatNumber(rate)} tok/s` : '';
-  }
-
-  // Share of the session's input the provider served from cache - the same
-  // split the Tool detail prints as "Input (Cache Hit)". A session with no
-  // cache traffic either way says nothing about caching (several clients never
-  // report it), so it gets no reading rather than a 0% that reads as a miss.
-  function sessionCacheHitPercent(session) {
-    const cacheRead = Math.max(0, finiteNumber(session?.cacheReadTokens));
-    const cacheWrite = Math.max(0, finiteNumber(session?.cacheWriteTokens));
-    if (cacheRead <= 0 && cacheWrite <= 0 && session?.cacheReported !== true) return null;
-    const input = Math.max(0, finiteNumber(session?.inputTokens)) + cacheRead + cacheWrite;
-    return input > 0 ? cacheRead / input * 100 : null;
-  }
-
-  // A bare percentage: the line has no room for a label in a narrow window, and
-  // an icon would either look like a clock beside the time or borrow the
-  // footer's ⚡, which already means speed.
-  function cacheHitLabel(session) {
-    const percent = sessionCacheHitPercent(session);
-    if (percent === null) return '';
-    return percent > 0 && percent < 1 ? '<1%' : `${Math.round(Math.min(100, percent))}%`;
   }
 
   function isBackgroundReviewSession(session) {
@@ -534,8 +439,8 @@
     const running = activityState === 'running';
     const parentClient = textValue(session?.parentClient) || client;
     const parentSessionId = textValue(session?.parentSessionId);
-    const subagent = Boolean(parentSessionId) && (parentClient !== client || parentSessionId !== session.sessionId)
-      && !isBackgroundReviewSession(session);
+    const linked = Boolean(parentSessionId) && (parentClient !== client || parentSessionId !== session.sessionId);
+    const subagent = (linked || Boolean(textValue(session?.t3ParentThreadId))) && !isBackgroundReviewSession(session);
     const sessionTitle = client === 'reasonix' ? sessionTitleForDisplay(session) : '';
     return {
       key: `session:${key}`,
@@ -572,8 +477,9 @@
       sourceDevice: session.sourceDevice || options.localSourceDevice,
       nativeSessionId: textValue(session?.nativeSessionId),
       t3ThreadId: textValue(session?.t3ThreadId),
+      t3ParentThreadId: textValue(session?.t3ParentThreadId),
       modelTokens: session?.models || (session?.model ? { [session.model]: value } : {}),
-      parentKey: subagent ? `session:${parentClient}:${parentSessionId}` : undefined,
+      parentKey: subagent && linked ? `session:${parentClient}:${parentSessionId}` : undefined,
       subagent: subagent || undefined,
       subagentLabel: subagent ? options.subagentLabel || 'Subagent' : undefined,
       backgroundReview: isBackgroundReviewSession(session) || undefined,
@@ -617,7 +523,20 @@
     return data;
   }
 
-  function sessionRowsForPeriod(period, options = {}) {
+  // Collect deadlines from the same inputs that made it into the list, before
+  // grouping. A child can expire before its parent. Keep raw records out of the
+  // row cache and use one clock reading for both the labels and the deadline.
+  function sessionListSnapshot(period, options = {}) {
+    const presentation = { ...options, now: options.now || new Date() };
+    const statusSessions = options.trackStatus === false ? null : [];
+    const rows = sessionRowsForPeriod(period, presentation, statusSessions);
+    return {
+      rows: sessionListRows(rows, presentation),
+      nextChangeAt: statusSessions ? sessionLive.nextSessionStatusChangeAt(statusSessions, presentation.now) : 0
+    };
+  }
+
+  function sessionRowsForPeriod(period, options = {}, statusSessions) {
     const previousLabels = options.rowLabelCache?.entries;
     const nextLabels = options.rowLabelCache && new Map();
     const colors = options.clientColors || {};
@@ -632,7 +551,7 @@
     const botIds = grokBotIdsForPeriod(period, options);
     const rows = Object.entries(period?.sessions || {})
       .map(([key, session]) => {
-        session = sessionLive.sessionWithActivity(period, key, session);
+        session = sessionLive.sessionWithActivity(period, key, session, now);
         const grokBot = isGrokBotSession(session, key) || (session?.client === 'cursor'
           && botIds.has(textValue(session.sessionId) || key.replace(/^cursor:/, '')));
         if (grokBot && session.grokBotSession !== true) session = { ...session, grokBotSession: true };
@@ -650,6 +569,7 @@
         if (isReasonixSyntheticSession(session, key)) return null;
         const value = finiteNumber(session?.totalTokens);
         if (value <= 0) return null;
+        statusSessions?.push(session);
         const { client, titleParts, clientLabel, modelLabel, sessionTitle, detail, message,
           cacheHit, tokenRate, usageMetrics, modelTooltipEntries } =
           sessionRowLabels(session, key, options, previousLabels, nextLabels);
@@ -664,7 +584,8 @@
         const backgroundReview = isBackgroundReviewSession(session);
         const parentSessionId = textValue(session?.parentSessionId);
         const parentClient = textValue(session?.parentClient) || client;
-        const subagent = Boolean(parentSessionId) && (parentClient !== client || parentSessionId !== sessionId) && !backgroundReview;
+        const linked = Boolean(parentSessionId) && (parentClient !== client || parentSessionId !== sessionId);
+        const subagent = (linked || Boolean(textValue(session?.t3ParentThreadId))) && !backgroundReview;
         const activityTime = sessionActivityLabel(session, now);
         const activityParts = [
           archived ? archivedLabel : '',
@@ -709,6 +630,7 @@
           sourceDevice: session.sourceDevice,
           nativeSessionId: textValue(session?.nativeSessionId),
           t3ThreadId: textValue(session?.t3ThreadId),
+          t3ParentThreadId: textValue(session?.t3ParentThreadId),
           titled: Boolean(sessionTitle) || undefined,
           // Raw per-model tokens, so a group row can rebuild its model label and
           // tooltip from every member rather than from one of them.
@@ -716,7 +638,7 @@
           backgroundReview: backgroundReview || undefined,
           subagent: subagent || undefined,
           subagentLabel: subagent ? subagentLabel : undefined,
-          parentKey: subagent ? `session:${parentClient}:${parentSessionId}` : undefined,
+          parentKey: subagent && linked ? `session:${parentClient}:${parentSessionId}` : undefined,
           grokBot: grokBot || undefined,
           sortTime: sessionTimestampValue(session),
           title: `${clientLabel} session${detail ? ` ${detail}` : ''}`
@@ -729,11 +651,15 @@
       if (isReasonixSyntheticSession(session, key)) continue;
       if (usageKeys.has(`session:${key}`)) continue;
       const row = nativeSessionRow(session, key, options, now);
-      if (row) rows.push(row);
+      if (!row) continue;
+      rows.push(row);
+      statusSessions?.push(session);
     }
     for (const [key, session] of Object.entries(options.reasonixSessions || {})) {
       const row = nativeSessionRow(session, key, options, now);
-      if (row) rows.push(row);
+      if (!row) continue;
+      rows.push(row);
+      statusSessions?.push(session);
     }
     return rows.sort((a, b) => b.sortTime - a.sortTime || b.value - a.value || b.cost - a.cost || a.name.localeCompare(b.name));
   }
@@ -766,7 +692,7 @@
     for (const row of list) {
       if (!eligible(row)) continue;
       const id = sessionConversationIdentity(row);
-      if (row.parentKey || identities.has(id)) { needsGrouping = true; break; }
+      if (row.parentKey || row.t3ParentThreadId || identities.has(id)) { needsGrouping = true; break; }
       identities.add(id);
     }
     if (!needsGrouping) return list;
@@ -781,16 +707,25 @@
       const previous = aliases.get(id);
       if (!previous || row.key.localeCompare(previous.key) < 0) aliases.set(id, row);
     }
+    // Work delegated from another device names only the App thread it came from,
+    // because the parent's session key is known to the device that started it.
+    // A thread that is not listed stays a missing parent, like an absent session key.
+    const parentKeyOf = (row) => {
+      if (row.parentKey || !row.t3ParentThreadId) return row.parentKey;
+      const thread = `t3:${row.t3ParentThreadId}`;
+      return aliases.get(thread)?.key ?? thread;
+    };
     const parentLinks = new Map();
     const conflicts = new Set();
     for (const row of byKey.values()) {
-      if (!row.parentKey) continue;
+      const parentKey = parentKeyOf(row);
+      if (!parentKey) continue;
       const id = identity(row);
-      const parent = byKey.get(row.parentKey);
-      const link = parent ? identity(parent) : row.parentKey;
+      const parent = byKey.get(parentKey);
+      const link = parent ? identity(parent) : parentKey;
       if (link === id) continue;
       if (parentLinks.has(id) && parentLinks.get(id).link !== link) conflicts.add(id);
-      else parentLinks.set(id, { link, parentKey: row.parentKey, subagentLabel: row.subagentLabel });
+      else parentLinks.set(id, { link, parentKey, subagentLabel: row.subagentLabel });
     }
     // Contradictory relationship facts never justify collapsing identities.
     const canonical = row => conflicts.has(identity(row)) ? row : aliases.get(identity(row));
@@ -798,7 +733,7 @@
       const seen = new Set();
       let current = canonical(row);
       while (!seen.has(current.key)) {
-        const parentKey = conflicts.has(identity(current)) ? current.parentKey
+        const parentKey = conflicts.has(identity(current)) ? parentKeyOf(current)
           : parentLinks.get(identity(current))?.parentKey;
         if (!parentKey) break;
         seen.add(current.key);
@@ -1073,11 +1008,13 @@
     sessionDetailIdLabel,
     sessionTitleForDisplay,
     sessionAgeShort,
+    sessionConversationIdentity,
     // Exported for the edge dock's session rows: a card that shows the top
     // model reads a different name than the list's "N models" for the same
     // session, so both surfaces compose the label from this one helper.
     sessionModelLabel,
     sessionModelTooltipEntries,
+    sessionListSnapshot,
     sessionRowsForPeriod,
     sessionTokenRate
   };

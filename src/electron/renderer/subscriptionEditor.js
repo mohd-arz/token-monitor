@@ -17,7 +17,8 @@
     node ? require('../../shared/subscriptionDisplay') : root?.TokenMonitorSubscriptionDisplay,
     node ? require('../../shared/subscriptionText') : root?.TokenMonitorSubscriptionText,
     node ? require('./accountIdentity') : root?.TokenMonitorAccountIdentity,
-    node ? require('./subscriptionUi') : root?.TokenMonitorSubscriptionUi
+    node ? require('./subscriptionUi') : root?.TokenMonitorSubscriptionUi,
+    node ? require('./subscriptionAppearance') : root?.TokenMonitorSubscriptionAppearance
   );
   if (node) module.exports = api;
   if (root) root.TokenMonitorSubscriptionEditor = api;
@@ -25,7 +26,8 @@
   /** @type {any} */ subscriptionApi,
   /** @type {any} */ subscriptionText,
   /** @type {any} */ accountIdentityApi,
-  /** @type {any} */ subscriptionUi
+  /** @type {any} */ subscriptionUi,
+  /** @type {typeof import('./subscriptionAppearance')} */ subscriptionAppearance
 ) {
   // A known key stays stable through renamed profiles, changed email metadata and
   // failed quota reads. Address-only accounts retain the older disambiguation.
@@ -69,9 +71,12 @@
       const account = { provider: subscription.provider, status: 'notConfigured', windows: [],
         accountKey: binding.accountKey || '', accountEmail: binding.accountEmail || '', accountName: binding.profileName || '' };
       // Token/cookie-based providers heal rotated keys against the observed pool
-      // before a saved-only row can claim the obsolete exact key.
+      // before a saved-only row can claim the obsolete exact key. Antigravity
+      // can also match a saved email to the remembered local account.
+      const isAntigravity = subscription.provider === 'antigravity';
+      if (hasUnspecifiedAccount(subscription)) continue;
       const healed = subscription.provider === 'workbuddy' ? null
-        : subscriptionApi.matchProviderAccount(subscription, knownLive);
+        : subscriptionApi.matchProviderAccount(subscription, isAntigravity ? known : knownLive);
       const existing = healed || known.find((/** @type {any} */ provider) => {
         if (provider.provider !== account.provider) return false;
         if (account.accountKey) return accountIdentityApi.accountKeyFamily(provider).has(account.accountKey);
@@ -99,8 +104,9 @@
     }
     const visible = known.filter((/** @type {any} */ provider) => {
       if (!provider?.provider) return false;
-      if (provider.status === 'ok') return true;
       if (provider.accountKey || provider.accountEmail || provider.email || provider.accountName) return true;
+      if (provider.provider === 'antigravity') return false;
+      if (provider.status === 'ok') return true;
       return saved.some((subscription) => subscription.provider === provider.provider && subscription.binding
         && !subscription.binding.accountKey && !subscription.binding.accountEmail && !subscription.binding.profileName);
     });
@@ -119,7 +125,8 @@
       const titled = accountIdentityApi.accountTitleLabel(displayProvider, peers, { maskEmail, index: peers.indexOf(displayProvider) });
       // MiniMax lane labels distinguish Code from API when no email or name does.
       const lane = provider.provider === 'minimax' ? String(provider.accountLabel || '').trim() : '';
-      return { provider, value: accountValue(provider), label: titled || lane || subscriptionText.providerLabel(provider.provider) };
+      return { provider, value: accountValue(provider), label: titled || lane || subscriptionText.providerLabel(provider.provider),
+        observed: knownLive.includes(visible[index]) };
     });
     // Accounts in use lead; paused ones follow, still bindable.
     choices.sort((/** @type {any} */ a, /** @type {any} */ b) => Number(a.provider.paused === true) - Number(b.provider.paused === true));
@@ -133,21 +140,36 @@
     return choices;
   }
 
+  /** @param {any} record */
+  function hasUnspecifiedAccount(record) {
+    const { accountKey, accountEmail, profileName } = record.binding || {};
+    return record.provider === 'antigravity' && !accountKey && !accountEmail && !profileName;
+  }
+
+  /** @param {any} record @param {any[]} choices */
+  function matchedChoice(record, choices) {
+    // For an empty Antigravity binding, follow the quota view's observed accounts.
+    // A configured account is selectable, but it should not shadow a sole reading.
+    const candidates = hasUnspecifiedAccount(record) ? choices.filter((choice) => choice.observed) : choices;
+    const matched = subscriptionApi.matchProviderAccount(record, candidates.map((choice) => choice.provider));
+    return candidates.find((choice) => choice.provider === matched);
+  }
+
   // The record already held against an account for the same kind, if any. An
   // account may hold one recurring subscription AND one top-up ledger at the
   // same time (Claude Max + Extra Credits, a coding plan + API credits).
   // Explicitly unbound records never collide with account bindings.
   /**
    * @param {any[]} list @param {string} providerId @param {any} account
-   * @param {string | undefined} excludeId @param {string | undefined} kind @param {any[]} accounts
+   * @param {string | undefined} excludeId @param {string | undefined} kind @param {any[]} choices
    */
-  function recordForAccount(list, providerId, account, excludeId, kind, accounts) {
+  function recordForAccount(list, providerId, account, excludeId, kind, choices) {
     if (!account) return null;
     return list.find((entry) => {
       if (entry.id === excludeId || entry.provider !== providerId) return false;
       if (kind && entry.kind !== kind) return false;
       if (!subscriptionApi.isBoundSubscription(entry)) return false;
-      const bound = subscriptionApi.matchProviderAccount(entry, accounts);
+      const bound = matchedChoice(entry, choices)?.provider;
       return Boolean(bound) && accountIdentityApi.sameAccount(bound, account);
     }) || null;
   }
@@ -157,8 +179,8 @@
   /** @param {any} record @param {any[]} choices */
   function boundChoice(record, choices) {
     if (!subscriptionApi.isBoundSubscription(record)) return '';
-    const matched = subscriptionApi.matchProviderAccount(record, choices.map((choice) => choice.provider));
-    return matched ? accountValue(matched) : '';
+    // null keeps the original binding on save. An empty string explicitly unbinds it.
+    return hasUnspecifiedAccount(record) ? null : matchedChoice(record, choices)?.value || '';
   }
 
   // One ledger entry from the add row, or why it cannot be added. Amounts are
@@ -242,13 +264,13 @@
       }
     }
 
-    const accounts = choices.map((choice) => choice.provider);
     const account = accountChoice ? choices.find((choice) => choice.value === accountChoice)?.provider || null : null;
-    if (account && recordForAccount(list, providerId, account, editing?.id, kind, accounts)) {
+    if (account && recordForAccount(list, providerId, account, editing?.id, kind, choices)) {
       return { error: 'settings.subscriptions.errorDuplicate' };
     }
 
-    const bindingMode = isCustom ? 'none' : (accountChoice ? 'account' : 'none');
+    const keepBinding = fields.account === null && editing?.provider === providerId && subscriptionApi.isBoundSubscription(editing);
+    const bindingMode = accountChoice || keepBinding ? 'account' : 'none';
     const binding = bindingMode === 'none'
       ? { profileName: '', accountKey: '', accountEmail: '' }
       : (account ? subscriptionApi.bindingFromAccount(account) : editing?.binding);
@@ -262,7 +284,10 @@
       id: editing?.id,
       provider: providerId,
       customName,
+      customAccountName: fields.customAccountName,
       customColor: fields.customColor || '',
+      customIcon: fields.customIcon || '',
+      customIconMonochrome: fields.customIconMonochrome,
       bindingMode,
       binding,
       note,
@@ -365,11 +390,37 @@
     }
   }
 
+  /** @param {any[]} list @param {any} service @param {any} currencyApi @param {string} today */
+  function serviceLead(list, service, currencyApi, today) {
+    const key = subscriptionApi.serviceGroupKey(service);
+    const peers = list.filter((entry) => subscriptionApi.serviceGroupKey(entry) === key);
+    return subscriptionApi.groupSubscriptionsByService(peers, currencyApi, today)[0]?.records[0].subscription;
+  }
+
+  /** @param {any[]} current @param {any} record @param {boolean} appearanceChanged @param {any} currencyApi @param {string} today */
+  function replaceRecord(current, record, appearanceChanged, currencyApi, today) {
+    const next = current.some((entry) => entry.id === record.id)
+      ? current.map((entry) => (entry.id === record.id ? record : entry))
+      : [...current, record];
+    if (!subscriptionApi.isCustomProvider(record.provider)) return next;
+
+    const key = subscriptionApi.serviceGroupKey(record);
+    const lead = serviceLead(current, record, currencyApi, today);
+    if (!lead) return next;
+
+    // A plan added to an existing service inherits its appearance. An explicit
+    // appearance edit updates the service through whichever plan was opened.
+    const { customColor, customIcon, customIconMonochrome } = appearanceChanged ? record : lead;
+    return next.map((entry) => entry.id === record.id || (appearanceChanged && subscriptionApi.serviceGroupKey(entry) === key)
+      ? { ...entry, customColor, customIcon, customIconMonochrome }
+      : entry);
+  }
+
   /**
    * Builds the editor into `container` (replacing what is there).
    *
    * `start` says what it opens on: `{ id }` a saved record's summary;
-   * `{ provider, kind, account, customColor, customName }` a new record already on a
+   * `{ provider, kind, account, customColor, customIcon, customName }` a new record already on a
    * service (and account); `{}` a new record from the service picker.
    *
    * @param {HTMLElement} container
@@ -382,8 +433,10 @@
    *   getList: () => any[],
    *   getChoices: () => any[],
    *   defaultCurrency?: string,
+   *   maskAccountEmails?: boolean,
    *   tile: (record: any, size: string) => HTMLElement,
    *   serviceColor: (record: any) => string,
+   *   colorPicker: ReturnType<typeof import('./appearanceColorPicker').create>,
    *   suggestedPlan?: (account: any) => string,
    *   save: (list: any[], how?: { live?: boolean }) => Promise<boolean>,
    *   rebase?: () => void,
@@ -402,11 +455,17 @@
     const choices = options.getChoices();
     const accounts = choices.map((choice) => choice.provider);
     const editing = start.id ? list.find((entry) => entry.id === start.id) || null : null;
-    const colors = subscriptionApi.CUSTOM_SERVICE_COLORS;
-    /** @type {{ provider: string, customColor: string, kind: string, periods: any[], openId: string, topUps: any[] }} */
+    const source = editing || start;
+    const existingService = subscriptionApi.isCustomProvider(source.provider) && (editing || start.customName)
+      ? serviceLead(list, source, currencyApi, today)
+      : null;
+    const service = existingService || source;
+    const initialColor = service.customColor || (existingService ? options.serviceColor(service) : subscriptionApi.CUSTOM_SERVICE_COLORS[0]);
+    const initialIcon = service.customIcon || '';
+    const initialMonochrome = service.customIconMonochrome === true;
+    /** @type {{ provider: string, kind: string, periods: any[], openId: string, topUps: any[] }} */
     const draft = {
       provider: editing?.provider || start.provider || '',
-      customColor: editing?.customColor || start.customColor || colors[0],
       kind: editing?.kind || start.kind || 'subscription',
       // The record's plans; the fields edit the open one (the latest when the
       // editor opens). A new record keeps none until a second is added.
@@ -470,6 +529,35 @@
       if (onClick) button.addEventListener('click', onClick);
       return button;
     };
+    // A native date input writes its value in the OS region's order whatever the
+    // UI language, so it only holds the value and anchors the system picker;
+    // what shows is a button in the app's own wording.
+    /** @param {HTMLInputElement} input @param {string} label */
+    const dateControl = (input, label) => {
+      input.tabIndex = -1;
+      input.setAttribute('aria-hidden', 'true');
+      const button = sheetLink('', () => input.showPicker(), 'calendar');
+      const node = el('span', 'subs-editor-date');
+      node.append(button, input);
+      // Writing input.value fires no change event: call this after doing so.
+      const sync = (nextLabel = label) => {
+        label = nextLabel;
+        const text = input.value ? subscriptionText.dateText(locale, input.value) : t('subscriptions.editor.setDate');
+        button.textContent = text;
+        button.setAttribute('aria-label', `${label} · ${text}`);
+      };
+      input.addEventListener('change', () => sync());
+      return { node, sync };
+    };
+    // Date controls can move below the row label when space is tight.
+    /** @param {string} labelText @param {...Node} controls */
+    const dateSheetRow = (labelText, ...controls) => {
+      const group = el('span', 'subs-editor-date-group');
+      group.append(...controls);
+      const row = sheetRow(labelText, group);
+      row.classList.add('is-date');
+      return row;
+    };
     /** @param {...Node} rows */
     const sheet = (...rows) => {
       const node = el('div', 'subs-sheet');
@@ -481,28 +569,22 @@
     const customNameInput = field('text');
     customNameInput.value = editing?.customName || start.customName || '';
     customNameInput.placeholder = t('settings.subscriptions.customNamePlaceholder');
-    const swatches = el('div', 'subs-editor-swatches');
-    swatches.setAttribute('role', 'radiogroup');
-    swatches.setAttribute('aria-label', t('settings.subscriptions.customColor'));
-    const renderSwatches = () => {
-      swatches.replaceChildren(...colors.map((/** @type {string} */ hex) => {
-        const dot = el('button', `subs-editor-swatch${draft.customColor === hex ? ' is-selected' : ''}`);
-        dot.type = 'button';
-        dot.style.background = hex;
-        dot.setAttribute('role', 'radio');
-        dot.setAttribute('aria-checked', String(draft.customColor === hex));
-        dot.setAttribute('aria-label', hex);
-        dot.addEventListener('click', () => {
-          draft.customColor = hex;
-          renderSwatches();
-          renderHead();
-        });
-        return dot;
-      }));
-    };
+    const customNameRow = sheetRow(t('settings.subscriptions.customName'), customNameInput);
+    const accountNameInput = field('text');
+    accountNameInput.value = editing?.customAccountName || '';
+    accountNameInput.placeholder = t('settings.subscriptions.customAccountNamePlaceholder');
+    const accountNameRow = sheetRow(t('settings.subscriptions.customAccountName'), accountNameInput);
+    const accountNameDrafts = new Map();
+    const appearance = subscriptionAppearance.create({
+      t, colorPicker: options.colorPicker, color: initialColor, icon: initialIcon, monochrome: initialMonochrome,
+      onChange: () => renderHead()
+    });
+    const iconStyleRow = sheetRow(t('subscriptions.appearance.iconStyle'), appearance.iconStyle);
     const customSheet = sheet(
-      sheetRow(t('settings.subscriptions.customName'), customNameInput),
-      sheetRow(t('settings.subscriptions.customColor'), swatches)
+      customNameRow,
+      accountNameRow,
+      sheetRow(t('settings.subscriptions.customColor'), appearance.swatches),
+      iconStyleRow
     );
 
     // What the editor is about: the service, its plan, and for a saved record
@@ -521,9 +603,13 @@
       pickerHost.querySelector('input')?.focus({ preventScroll: true });
     });
     const renderHead = () => {
+      iconStyleRow.hidden = !appearance.hasUploadedIcon;
       head.replaceChildren();
       if (picking) return;
-      const record = { provider: draft.provider, customName: customNameInput.value.trim(), customColor: draft.customColor };
+      const record = {
+        provider: draft.provider, customName: customNameInput.value.trim(),
+        customColor: appearance.color, customIcon: appearance.icon, customIconMonochrome: appearance.monochrome
+      };
       const custom = subscriptionApi.isCustomProvider(record.provider);
       const title = el('div', 'subs-editor-title');
       const name = custom && !record.customName ? t('subscriptions.settings.customService') : subscriptionText.serviceLabel(record, t);
@@ -531,17 +617,22 @@
       const facts = [];
       if (editing && subscriptionApi.isTopUp(editing)) {
         const first = subscriptionApi.firstTopUpDate(editing);
-        if (first) facts.push(t('subscriptions.editor.since', { date: subscriptionText.shortDateText(locale, first) }));
+        if (first) facts.push(t('subscriptions.editor.since', { date: subscriptionText.dateText(locale, first) }));
         facts.push(t('subscriptions.editor.toppedUp', { total: subscriptionText.priceMinorText(currencyApi, editing.currency, subscriptionApi.topUpTotalMinor(editing)) }));
       } else if (editing) {
         const first = subscriptionApi.firstStartDate(editing);
-        if (first) facts.push(t('subscriptions.editor.since', { date: subscriptionText.shortDateText(locale, first) }));
+        if (first) facts.push(t('subscriptions.editor.since', { date: subscriptionText.dateText(locale, first) }));
         facts.push(t('subscriptions.editor.paid', { total: subscriptionText.paidToDateText(currencyApi, editing, today, '', { reading: true }) }));
       } else {
         facts.push(t('subscriptions.editor.new'));
       }
       title.append(el('span', '', facts.join(' · ')));
-      head.append(options.tile(record, 'lg'), title);
+      if (custom && mode === 'form') {
+        appearance.paintTile(name);
+        head.append(appearance.iconActions, title);
+      } else {
+        head.append(options.tile(record, 'lg'), title);
+      }
     };
 
     const pickerHost = el('div', 'subs-editor-picker');
@@ -661,8 +752,9 @@
       }));
     };
 
-    const startDateInput = field('date');
+    const startDateInput = field('date', 'subs-editor-date-input');
     startDateInput.value = editing?.startDate || (editing ? '' : today);
+    const startControl = dateControl(startDateInput, t('settings.subscriptions.startDate'));
 
     // Only the latest plan renews or is cancelled; an earlier one just has an
     // end. `renewing` is the stored auto-renew flag; the status control drives it.
@@ -674,7 +766,8 @@
     // where coverage ends once it is cancelled, where an earlier plan stopped.
     // Where it can be worked out it reads as the worked-out value, with Set
     // beside it, until the user sets one.
-    const dateInput = field('date');
+    const dateInput = field('date', 'subs-editor-date-input');
+    const endControl = dateControl(dateInput, '');
     // A renewal override in the past has become this plan's ongoing billing
     // anchor: keep it behind the scenes so the "Next renewal" field shows the
     // next upcoming charge instead of a past date, unless the user resets it.
@@ -686,12 +779,6 @@
     };
     dateInput.value = (editing ? (editing.autoRenew !== false ? (editing.nextRenewalOverride && editing.nextRenewalOverride > today ? editing.nextRenewalOverride : '') : editing.endDate) : '') || '';
     const dateAutoText = el('span', 'subs-sheet-value is-auto');
-    let dateEditing = false;
-    const dateAutoRow = sheetRow('', dateAutoText, sheetLink(t('subscriptions.editor.setDate'), () => {
-      dateEditing = true;
-      renderDateFields();
-      dateInput.focus({ preventScroll: true });
-    }, 'calendar'));
     const dateReset = sheetLink(t('subscriptions.editor.autoReset'), () => {
       dateInput.value = '';
       if (!earlierOpen && renewing) {
@@ -699,11 +786,12 @@
         const current = draft.periods[periodIndex()];
         if (current) current.nextRenewalOverride = null;
       }
-      dateEditing = false;
       renderDateFields();
       refreshPlans();
     }, 'undo-2');
-    const dateRow = sheetRow('', dateInput, dateReset);
+    const dateActions = el('span', 'subs-editor-date-actions');
+    dateActions.append(endControl.node, dateReset);
+    const dateRow = dateSheetRow('', dateAutoText, dateActions);
     // Whether the open plan is an earlier one (see the plans below).
     let earlierOpen = false;
     const scheduledCharge = () => {
@@ -730,7 +818,6 @@
         carriedOverride = passed ? stored : '';
         dateInput.value = passed ? '' : stored;
       }
-      dateEditing = false;
       renewing = next;
       renderDateFields();
       refreshPlans();
@@ -753,29 +840,27 @@
         }));
       }
       const label = t(earlierOpen ? 'subscriptions.plans.endDate' : renews ? 'settings.subscriptions.nextRenewal' : 'settings.subscriptions.coverageEnd');
-      for (const row of [dateAutoRow, dateRow]) {
-        const rowLabel = row.querySelector('.subs-sheet-label');
-        if (rowLabel) rowLabel.textContent = label;
-      }
-      dateInput.setAttribute('aria-label', label);
-      const automatic = (earlierOpen || renews) && !dateInput.value && !dateEditing;
-      show(dateAutoRow, automatic);
-      show(dateRow, !automatic);
-      dateReset.classList.toggle('hidden', !(earlierOpen || renews));
+      const rowLabel = dateRow.querySelector('.subs-sheet-label');
+      if (rowLabel) rowLabel.textContent = label;
+      startControl.sync();
+      endControl.sync(label);
+      const automatic = (earlierOpen || renews) && !dateInput.value;
+      dateAutoText.classList.toggle('hidden', !automatic);
+      // A passed renewal date leaves the field empty while the schedule still
+      // runs from it, so Auto stays to clear it.
+      const carried = renews && Boolean(effectiveRenewalOverride(String(startDateInput.value || '').trim()));
+      dateReset.classList.toggle('hidden', !((earlierOpen || renews) && (dateInput.value || carried)));
       syncDateBounds();
       if (!automatic) return;
       const next = earlierOpen ? '' : scheduledCharge();
       dateAutoText.textContent = earlierOpen
         ? t('subscriptions.plans.runsToNext')
-        : next ? t('subscriptions.editor.autoDate', { date: subscriptionText.shortDateText(locale, next) }) : '—';
+        : next ? t('subscriptions.editor.autoDate', { date: subscriptionText.dateText(locale, next) }) : '—';
     };
 
-    // Writing min/max on a date input rebuilds its editor, which throws away
-    // the segment being typed; its change event fires the moment the year
-    // reaches one digit, so only a bound that actually changed is written. A
-    // first charge cannot be in the future, and a later date only means
+    // A first charge cannot be in the future, and a later date only means
     // anything after it — bounding the picker makes its Today button land on a
-    // date the form accepts.
+    // date the form accepts. Only a bound that actually changed is written.
     /** @param {HTMLInputElement} input @param {string} attribute @param {string} value */
     const setBound = (input, attribute, value) => {
       if (input.getAttribute(attribute) !== value) input.setAttribute(attribute, value);
@@ -799,9 +884,8 @@
       amountRow,
       sheetRow(t('settings.subscriptions.interval'), cycleHost),
       customCycleRow,
-      sheetRow(t('settings.subscriptions.startDate'), startDateInput),
+      dateSheetRow(t('settings.subscriptions.startDate'), startControl.node),
       statusRow,
-      dateAutoRow,
       dateRow
     );
     const removePlan = sheetLink(t('subscriptions.plans.remove'), null, 'trash');
@@ -861,7 +945,6 @@
       const passedOverride = Boolean(storedOverride && storedOverride <= today);
       carriedOverride = passedOverride ? storedOverride : '';
       dateInput.value = (earlierOpen || period.autoRenew === false ? period.endDate : (passedOverride ? '' : storedOverride)) || '';
-      dateEditing = false;
       renderCycle();
       renderDateFields();
       syncPrecision();
@@ -956,7 +1039,7 @@
         openId: draft.periods[periodIndex()].id,
         detail: planForm,
         onOpen: openPeriod,
-        color: options.serviceColor({ provider: draft.provider, customColor: draft.customColor })
+        color: options.serviceColor({ provider: draft.provider, customColor: appearance.color })
       }));
     };
     const refreshPlans = () => {
@@ -965,7 +1048,7 @@
     };
     for (const input of [planInput, amountInput, intervalCountInput]) input.addEventListener('input', refreshPlans);
     for (const input of [intervalInput, startDateInput, dateInput]) input.addEventListener('change', refreshPlans);
-    for (const input of [startDateInput, intervalCountInput, intervalInput]) input.addEventListener('change', renderDateFields);
+    for (const input of [startDateInput, dateInput, intervalCountInput, intervalInput]) input.addEventListener('change', renderDateFields);
     // A start date moved past another plan's changes which plan is the latest,
     // and with it which fields the open plan shows. The plan that becomes the
     // latest renews unless it was ended on a date of its own; an end it had
@@ -1033,9 +1116,11 @@
       }));
     };
 
-    const topUpDateInput = field('date');
+    const topUpDateInput = field('date', 'subs-editor-date-input');
     topUpDateInput.max = today;
     topUpDateInput.value = today;
+    const topUpControl = dateControl(topUpDateInput, t('settings.subscriptions.topUpDate'));
+    topUpControl.sync();
     const topUpPaidInput = field('number');
     topUpPaidInput.min = '0';
     const topUpCreditInput = field('number');
@@ -1069,7 +1154,7 @@
       el('span', 'subs-editor-label', t('settings.subscriptions.topUpEntries')),
       topUpList,
       sheet(
-        sheetRow(t('settings.subscriptions.topUpDate'), topUpDateInput),
+        dateSheetRow(t('settings.subscriptions.topUpDate'), topUpControl.node),
         sheetRow(t('subscriptions.editor.paidLabel'), topUpPaidInput),
         sheetRow(t('subscriptions.editor.credited'), topUpCreditInput, topUpCreditCurrency)
       ),
@@ -1117,17 +1202,18 @@
       accountList.inert = !open;
       accountChange.setAttribute('aria-expanded', String(open));
     };
+    const accountSheet = sheet(sheetRow(t('settings.subscriptions.account'), accountCurrent, accountChange));
     const accountSection = el('div', 'subs-editor-section subs-editor-account');
-    accountSection.append(sheet(sheetRow(t('settings.subscriptions.account'), accountCurrent, accountChange)), accountList);
+    accountSection.append(accountSheet, accountList);
     const serviceChoices = () => (subscriptionApi.isCustomProvider(draft.provider) ? [] : choices.filter((choice) => choice.provider.provider === draft.provider));
     /** @param {any} choice */
-    const takenBy = (choice) => (choice ? recordForAccount(list, draft.provider, choice.provider, editing?.id, draft.kind, accounts) : null);
+    const takenBy = (choice) => (choice ? recordForAccount(list, draft.provider, choice.provider, editing?.id, draft.kind, choices) : null);
     const renderAccounts = () => {
       const available = serviceChoices();
       // Switching the kind or service can leave the selection on an account
       // that is no longer a choice.
       const selected = available.find((choice) => choice.value === accountChoice);
-      if (!selected || takenBy(selected)) accountChoice = '';
+      if (accountChoice !== null && (!selected || takenBy(selected))) accountChoice = '';
       const rows = [...available, null].map((choice) => {
         const record = takenBy(choice);
         let hint = '';
@@ -1163,10 +1249,17 @@
       if (radios.length && !radios.some((row) => row.tabIndex === 0)) radios[0].tabIndex = 0;
       accountList.replaceChildren(...rows);
       const current = available.find((choice) => choice.value === accountChoice);
-      accountCurrent.textContent = current ? current.label : t('subscriptions.summary.unbound');
+      const keepBinding = accountChoice === null;
+      accountCurrent.textContent = current ? current.label : t(keepBinding ? 'subscriptions.summary.accountUnspecified' : 'subscriptions.summary.unbound');
       accountCurrent.classList.toggle('is-muted', !current);
+      const custom = subscriptionApi.isCustomProvider(draft.provider);
+      if (accountNameRow.parentElement !== (custom ? customSheet : accountSheet)) {
+        if (custom) customNameRow.after(accountNameRow);
+        else accountSheet.append(accountNameRow);
+      }
+      accountNameRow.classList.toggle('hidden', Boolean(current) || keepBinding);
       // With nothing to choose between there is nothing to change.
-      accountChange.classList.toggle('hidden', available.length === 0);
+      accountChange.classList.toggle('hidden', available.length === 0 && !keepBinding);
     };
     // The account's reported plan ("Pro", "Plus") is nearly always what the
     // user would type, and its balance marker picks the kind — both only as a
@@ -1183,6 +1276,10 @@
 
     /** @param {string} id */
     const setProvider = (id) => {
+      if (id !== draft.provider) {
+        accountNameDrafts.set(draft.provider, accountNameInput.value);
+        accountNameInput.value = accountNameDrafts.get(id) || '';
+      }
       draft.provider = id;
       accountChoice = '';
       setAccountListOpen(false);
@@ -1226,6 +1323,7 @@
     // Cancelling an edit goes back to the record's summary without what was
     // typed; when adding, it closes. The summary closes from the host's ×.
     cancelButton.addEventListener('click', () => {
+      appearance.close();
       if (!editing) {
         options.close();
         return;
@@ -1296,8 +1394,11 @@
     editButton.addEventListener('click', toForm(() => planInput.focus({ preventScroll: true })));
     const renderSummary = () => {
       if (!editing) return;
-      const selected = choices.find((choice) => choice.value === accountChoice);
-      const accountLabel = subscriptionApi.isBoundSubscription(editing) && selected ? selected.label : '';
+      const selected = matchedChoice(editing, choices);
+      const bound = subscriptionApi.isBoundSubscription(editing);
+      const accountLabel = bound
+        ? (selected?.label || (hasUnspecifiedAccount(editing) ? t('subscriptions.summary.accountUnspecified') : ''))
+        : accountIdentityApi.manualSubscriptionAccountLabel(editing, options.maskAccountEmails);
       const { rows, plans } = subscriptionText.recordSummary(t, currencyApi, locale, editing, today, accountLabel);
       /** @type {Record<string, any>} */
       const actions = {};
@@ -1317,11 +1418,11 @@
       // One account can hold a plan and a top-up ledger, each its own record;
       // the other kind starts here, on this service and account, until it has one.
       const otherKind = subscriptionApi.isTopUp(editing) ? 'subscription' : 'topup';
-      if (accountLabel && !recordForAccount(list, editing.provider, selected.provider, editing.id, otherKind, accounts)) {
+      if (selected && accountLabel && !recordForAccount(list, editing.provider, selected.provider, editing.id, otherKind, choices)) {
         actions.account = {
           label: t(otherKind === 'topup' ? 'subscriptions.summary.addTopUp' : 'subscriptions.summary.addSubscription'),
           icon: 'plus',
-          onClick: () => options.startAdd({ provider: editing.provider, kind: otherKind, account: accountChoice })
+          onClick: () => options.startAdd({ provider: editing.provider, kind: otherKind, account: selected.value })
         };
       }
       summaryHost.replaceChildren(subscriptionUi.summarySheet({
@@ -1329,7 +1430,7 @@
         actions,
         plans,
         plansLabel: t('subscriptions.summary.history'),
-        color: options.serviceColor(editing)
+        color: options.serviceColor(service)
       }));
     };
 
@@ -1344,14 +1445,18 @@
       editButton.classList.toggle('hidden', step !== 'summary');
       saveButton.classList.toggle('hidden', step !== 'form');
       cancelButton.classList.toggle('hidden', step === 'summary');
-      if (step !== 'form') setAccountListOpen(false);
+      if (step !== 'form') {
+        appearance.close();
+        setAccountListOpen(false);
+      }
       if (step === 'summary') renderSummary();
     };
 
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       // Enter in the picker's search or on the summary is not a save.
-      if (form.dataset.step !== 'form') return;
+      if (form.dataset.step !== 'form' || appearance.importing) return;
+      appearance.close();
       setError('');
       // A payment typed but not yet added is part of what Save means; one that
       // Add entry took has already cleared these inputs, so it counts once.
@@ -1370,10 +1475,17 @@
         topUps = subscriptionApi.normalizeTopUps([...topUps, pending.entry], { currencyApi });
       }
       const autoRenew = !earlierOpen && renewing;
+      const customName = customNameInput.value.trim();
+      // Keep automatic color when it still matches the preview after a rename.
+      const keepAutomaticColor = existingService && !service.customColor && appearance.color === initialColor
+        && options.serviceColor({ ...service, customName }) === initialColor;
       const fields = {
         provider: draft.provider,
-        customName: customNameInput.value,
-        customColor: subscriptionApi.isCustomProvider(draft.provider) ? draft.customColor : (editing?.customColor || ''),
+        customName,
+        customAccountName: accountNameInput.value,
+        customColor: keepAutomaticColor ? '' : appearance.color,
+        customIcon: appearance.icon,
+        customIconMonochrome: appearance.monochrome,
         account: accountChoice,
         kind: draft.kind,
         planName: planInput.value,
@@ -1421,9 +1533,12 @@
         setError(t('subscriptions.editor.recordChanged'));
         return;
       }
-      const next = editing
-        ? current.map((entry) => (entry.id === editing.id ? result.record : entry))
-        : [...current, result.record];
+      // A color pinned during a rename also belongs to the rest of the same service.
+      const pinWithinGroup = existingService && !service.customColor && result.record.customColor
+        && subscriptionApi.serviceGroupKey(service) === subscriptionApi.serviceGroupKey(result.record);
+      const appearanceChanged = Boolean(pinWithinGroup) || appearance.color !== initialColor || appearance.icon !== initialIcon
+        || appearance.monochrome !== initialMonochrome;
+      const next = replaceRecord(current, result.record, appearanceChanged, currencyApi, today);
       await finishSave(next);
     });
 
@@ -1457,12 +1572,11 @@
     planInput.addEventListener('input', renderHead);
     startDateInput.addEventListener('change', syncDateBounds);
 
-    form.append(back, pickerHost, head, summaryHost, customSheet, kindHost, accountSection, plansSection, topUpSection, noteSheet, errorBanner, footer);
+    form.append(back, pickerHost, head, appearance.fileInput, appearance.status, summaryHost, customSheet, kindHost, accountSection, plansSection, topUpSection, noteSheet, errorBanner, footer);
     container.append(form);
 
     // The kind is chosen when adding; an edit does not turn a plan into a ledger.
     kindHost.classList.toggle('hidden', Boolean(editing));
-    renderSwatches();
     customSheet.classList.toggle('hidden', !subscriptionApi.isCustomProvider(draft.provider));
     accountSection.classList.toggle('hidden', !draft.provider || subscriptionApi.isCustomProvider(draft.provider));
     setAccountListOpen(false);
@@ -1485,10 +1599,11 @@
 
     return {
       root: form,
+      closeAppearance: appearance.close,
       /** Which step is showing: 'picker', 'summary' or 'form'. */
       step: () => form.dataset.step || ''
     };
   }
 
-  return { accountChoices, accountValue, boundChoice, buildRecord, mount, recordForAccount, topUpEntry };
+  return { accountChoices, accountValue, boundChoice, buildRecord, mount, recordForAccount, replaceRecord, topUpEntry };
 });

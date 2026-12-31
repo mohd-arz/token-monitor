@@ -32,6 +32,10 @@ function fakeQuotaCli(t, elapsedMs, version = '1.5.22') {
         queueMicrotask(() => callback(null, version));
         return { kill: () => {} };
       }
+      if (args[0] === 'help') {
+        queueMicrotask(() => callback(null, 'Usage: agy login'));
+        return { kill: () => {} };
+      }
       const expectedArgs = version === '1.5.21'
         ? ['-p', '/usage', '--output-format', 'json', '--log-file', os.devNull]
         : ['usage', '--json'];
@@ -1454,4 +1458,42 @@ test('omitted Antigravity quota source defaults to CLI-only and skips RPC and OA
   await runtime.refresh({ provider: 'antigravity' }, 'manual');
   assert.deepEqual(runtime.getSnapshot().providers.map(row => row.source), ['cli']);
   assert.equal(runtime.getSnapshot().providers[0].windows[0].remainingPercent, 75);
+});
+
+
+test('only accepted local RPC readings replace the remembered Antigravity email', async (t) => {
+  const window = { name: 'Gemini weekly', kind: 'weekly', remainingFraction: 0.7 };
+  let accountEmail = 'First@Example.com';
+  let pendingProbe;
+  let startProbe;
+  const observed = [];
+  const runtime = createLimitsRuntime({ limitProviders: ['antigravity'], antigravityQuotaSource: 'auto' }, {
+    autoStart: false, autoRetry: false,
+    antigravityCliQuota: async () => null,
+    antigravityProbe: async () => {
+      startProbe?.();
+      return pendingProbe || { accountEmail, windows: [window], sourceDetail: 'app' };
+    },
+    onAntigravityLocalAccountObserved: (email) => observed.push(email)
+  });
+  t.after(() => runtime.stop());
+  const refresh = () => runtime.refresh({ provider: 'antigravity' }, 'settings-change');
+  await refresh();
+  accountEmail = '';
+  await refresh();
+  assert.deepEqual(observed, ['first@example.com']);
+
+  accountEmail = 'second@example.com';
+  await refresh();
+  assert.deepEqual(observed, ['first@example.com', 'second@example.com']);
+
+  const started = new Promise(resolve => { startProbe = resolve; });
+  let finishProbe;
+  pendingProbe = new Promise(resolve => { finishProbe = resolve; });
+  const inFlight = refresh();
+  await started;
+  runtime.reconfigure({ antigravityQuotaSource: 'cli' });
+  finishProbe({ accountEmail: 'superseded@example.com', windows: [window], sourceDetail: 'app' });
+  assert.equal((await inFlight).superseded, true);
+  assert.deepEqual(observed, ['first@example.com', 'second@example.com']);
 });

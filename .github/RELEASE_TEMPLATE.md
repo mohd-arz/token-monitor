@@ -5,35 +5,40 @@
 <!-- app-update-notes:en:start -->
 ### Added
 
-- **Codex** shows the available top-up credit balance when reported by the account. Hide the Credits row under **Visible usage items**. (#1876)
-- Session counts appear next to tool names in the **Dashboard** breakdown when session data is complete. Live Neural Flow shows run counts for automated groups. (#1874)
+- **System monitor** shows live CPU, memory, GPU, network and disk activity in the Dashboard, along with the apps using the most resources. This experimental feature is off by default. Turn it on in **Settings → General → Experimental features**. (#2118)
+- You can also **check the system status of your other computers** from the same Dashboard. Update the Hub and each device first, then turn on **Share totals with Hub** on the computers you want to see. Process names stay on the device. (#2118, #2435)
+- **System monitor** readings can also be added to **Home** and **Edge Dock**. (#2118)
+- You can now save your **yearly recap** as a video in portrait, square or landscape. (#2398)
+- **Rank trends** replays how up to 50 people on the monthly or all-time leaderboard moved over the last 14 days. (#2441, #2446)
+- On Linux, **Hide taskbar icon** is now available in X11 and XWayland sessions. (#2425)
 
 ### Changed
 
-- The floating **Widget** on Windows 10 returns to standard window dragging with Accent Blur enabled. (#1882)
+- In **Live Flow**, a main session's card lists only the models used in its own conversation. Context usage has moved to the hover details. (#2415)
+- The **macOS** installer window has a new design. (#2430)
 
 ### Improved
 
-- **Live Velocity** shows how many sessions are running and indicates when they are awaiting output. Hover over a model running on multiple devices to see the rate for each device. (#1874)
-- **Live Neural Flow** cards slide into place when reordered, and their links follow the movement. (#1879)
-- Slim **floating scrollbars** in desktop menus, popovers, and lists fade when idle and leave more room for content. (#1878)
-- **Usage updates** process retained session history faster when large local archives are present. (#1858)
+- **Live Flow** keeps more running subagents and devices visible before grouping them. (#2412)
+- Cards in the **Dashboard** move smoothly when you switch between Live Flow, 2D and 3D. (#2428)
+- File watching and the **Hub** use less memory, and large session histories load faster. (#2251, #2374, #2377, #2378, #2379)
+- The **community leaderboard** makes fewer requests when you browse and refresh rankings. (#2411, #2419)
 
 ### Fixed
 
-- **Codex** reasoning effort stays up to date when a session log is replaced on Windows. (#1881)
-- **Antigravity** shows an empty five-hour quota meter in Limits and Edge Dock when the weekly cap blocks that allowance. (#1888)
-- **Antigravity 2.38** continues syncing usage from available sessions when a past session is missing. (#1892)
-- **Antigravity** usage collection on Windows starts helper processes without opening console windows. (#1890)
-- **Devin Desktop** cache reads are capped at the reported input tokens. Desktop records containing only cache data no longer replace CLI usage. (#1890)
+- Ended sessions in **Live Flow** no longer swap places when late usage arrives. (#2432)
+- Partial history at startup or newly filled missing days no longer cause a **leaderboard** account to be held for review by mistake. (#2361, #2416)
+- On **Linux**, the Dashboard, quota history and setup windows no longer lose their transparent background or rounded corners. (#2421)
 <!-- app-update-notes:en:end -->
 ## Download
 
-- **macOS Apple Silicon** — [Token-Monitor-0.108.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.108.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0-x64.dmg)
-- **Windows Installer** — [Token-Monitor-Setup-0.108.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-Setup-0.108.0.exe) (recommended)
-- **Windows Portable** — [Token-Monitor-0.108.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0.exe) (no install required)
-- **Linux x64** — [Token-Monitor-0.108.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0.AppImage)
+> [!NOTE]
+> **Windows:** this release is temporarily not code-signed. Updating from within the app works as usual. For a new install, Microsoft Defender SmartScreen may show "Windows protected your PC". Select **More info**, then **Run anyway**.
+
+- **macOS Apple Silicon** — [Token-Monitor-0.117.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.117.0/Token-Monitor-0.117.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.117.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.117.0/Token-Monitor-0.117.0-x64.dmg)
+- **Windows Installer** — [Token-Monitor-Setup-0.117.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.117.0/Token-Monitor-Setup-0.117.0.exe)
+- **Linux x64** — [Token-Monitor-0.117.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.117.0/Token-Monitor-0.117.0.AppImage)
 
 <details>
 <summary><strong>First launch and other notes</strong></summary>
@@ -42,7 +47,7 @@
 
 **macOS:** the app is Developer ID-signed and notarized by Apple. Open the `.dmg`, then drag Token Monitor to Applications.
 
-**Windows:** both executables are signed ([how to verify](https://github.com/Javis603/token-monitor/blob/main/docs/code-signing.md#verify-a-download)).
+**Windows:** run the installer. If "Windows protected your PC" appears, see the note above.
 
 **Linux:** mark the AppImage executable, then run it:
 
@@ -57,7 +62,7 @@ Other platforms are not pre-built — run from source per the [README](https://g
 
 ### tokscale dependency
 
-Tokscale is bundled with this app and updated through Token Monitor releases. See **Settings → General → Advanced → Tokscale** for the version and fork build identifier. Tokscale is MIT, open-source: https://github.com/junhoyeo/tokscale
+Tokscale is bundled with this app and updated through Token Monitor releases. See **Settings → General → Advanced → Tokscale** for the installed version and bundled build. Tokscale is MIT, open-source: https://github.com/junhoyeo/tokscale
 
 </details>
 
@@ -70,36 +75,41 @@ Tokscale is bundled with this app and updated through Token Monitor releases. Se
 <!-- app-update-notes:zh:start -->
 ### 新增
 
-- **Codex** 账户提供加购点数余额时会显示该余额。可在**可见用量项目**中隐藏 Credits。 （#1876）
-- 会话数据完整时，**仪表板**的工具用量明细会在工具名称旁显示会话数。实时流向拓扑会显示自动运行分组的运行次数。 （#1874）
+- **系统监控**可在仪表板中实时显示 CPU、内存、GPU、网络和磁盘活动，以及占用资源最多的应用。此实验性功能默认关闭，可在**设置 → 常规 → 实验性功能**中开启。 （#2118）
+- 你也可以在同一个仪表板**查看其他电脑的系统状态**。请先更新 Hub 和各台设备，再在要查看的电脑上开启**分享总读数到 Hub**。进程名称仅保留在本机。 （#2118、#2435）
+- **系统监控**的读数也可以添加到**主页**和**侧边栏**。 （#2118）
+- **年度回顾**现在可以保存为竖屏、方形或横屏视频。 （#2398）
+- **名次走势**可回放本月或累计排行榜中最多 50 人在最近 14 天的排名变化。 （#2441、#2446）
+- Linux 的 X11 和 XWayland 会话现在支持**隐藏任务栏图标**。 （#2425）
 
 ### 变更
 
-- Windows 10 上启用 Accent Blur 的**悬浮主窗口**恢复使用系统默认的拖动方式。 （#1882）
+- **实时流向**的主会话卡片只列出主对话使用的模型，上下文用量改为在悬停详情中显示。 （#2415）
+- **macOS** 安装窗口换上了新设计。 （#2430）
 
 ### 改进
 
-- 仪表板的**实时速率**显示正在运行的会话数，并提示是否正在等待输出。将鼠标悬停在跨设备运行的模型上，可查看各设备的速率。 （#1874）
-- 仪表板的**实时流向拓扑**卡片在重新排序时平滑移动，连线随卡片一起移动。 （#1879）
-- 桌面菜单、弹出面板和列表采用更细的**浮动滚动条**，不操作时会淡出，为内容留出更多空间。 （#1878）
-- 本地保留大量历史记录时，**用量更新**能更快地处理已归档的会话。 （#1858）
+- **实时流向**会尽量显示更多运行中的子代理和设备，放不下时才合并。 （#2412）
+- 在**仪表板**中切换实时流向、2D 和 3D 时，下方卡片会平滑移动。 （#2428）
+- 文件监视和 **Hub** 占用的内存更少，大量会话历史的加载速度也更快。 （#2251、#2374、#2377、#2378、#2379）
+- 浏览和刷新**社区排行榜**时，发出的请求更少。 （#2411、#2419）
 
 ### 修复
 
-- Windows 上替换 **Codex** 会话日志后，推理强度可正常更新。 （#1881）
-- **Antigravity** 的每周额度用尽并阻止使用 5 小时额度时，额度页面和侧边栏会显示空的 5 小时额度条。 （#1888）
-- **Antigravity 2.38** 缺少历史会话时，仍可继续同步其他会话的用量。 （#1892）
-- Windows 上采集 **Antigravity** 用量时，辅助进程不再打开控制台窗口。 （#1890）
-- **Devin Desktop** 的缓存读取量不会超过报告的输入 Token。仅含缓存的桌面用量记录也不再覆盖 CLI 用量。 （#1890）
+- **实时流向**中已结束的会话不再因用量延迟更新而互换位置。 （#2432）
+- 启动时历史记录尚未完整，或补上缺少的日期时，**排行榜**账号不会再因此被误判为需要审核。 （#2361、#2416）
+- 在 **Linux** 上，仪表板、额度历史和引导窗口不再丢失透明背景或圆角。 （#2421）
 <!-- app-update-notes:zh:end -->
 
 ## 下载
 
-- **macOS Apple Silicon** — [Token-Monitor-0.108.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.108.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0-x64.dmg)
-- **Windows 安装版** — [Token-Monitor-Setup-0.108.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-Setup-0.108.0.exe)（推荐）
-- **Windows 便携版** — [Token-Monitor-0.108.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0.exe)（免安装）
-- **Linux x64** — [Token-Monitor-0.108.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0.AppImage)
+> [!NOTE]
+> **Windows：** 本版本暂未进行代码签名。应用内更新不受影响。新安装时，Microsoft Defender SmartScreen 可能显示“Windows 已保护你的电脑”，请点击**更多信息**，再点击**仍要运行**。
+
+- **macOS Apple Silicon** — [Token-Monitor-0.117.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.117.0/Token-Monitor-0.117.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.117.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.117.0/Token-Monitor-0.117.0-x64.dmg)
+- **Windows 安装版** — [Token-Monitor-Setup-0.117.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.117.0/Token-Monitor-Setup-0.117.0.exe)
+- **Linux x64** — [Token-Monitor-0.117.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.117.0/Token-Monitor-0.117.0.AppImage)
 
 <details>
 <summary><strong>首次启动与其他说明</strong></summary>
@@ -108,7 +118,7 @@ Tokscale is bundled with this app and updated through Token Monitor releases. Se
 
 **macOS：** 应用已使用 Developer ID 签名并通过 Apple 公证。打开 `.dmg`，然后把 Token Monitor 拖到 Applications。
 
-**Windows：** 两个可执行文件均已签名（[查看验证方法](https://github.com/Javis603/token-monitor/blob/main/docs/code-signing.md#verify-a-download)）。
+**Windows：** 运行安装程序即可。如出现“Windows 已保护你的电脑”，请参考上方说明。
 
 **Linux：** 先给 AppImage 执行权限，然后运行：
 
@@ -123,18 +133,11 @@ chmod +x Token-Monitor-*.AppImage
 
 ### tokscale 依赖
 
-Tokscale 已随应用内置，并通过 Token Monitor 发布版本更新。你可以在 **设置 → 常规 → 高级 → Tokscale** 查看版本和 fork 构建标识。Tokscale 是 MIT 开源项目：https://github.com/junhoyeo/tokscale
+Tokscale 已随应用内置，并通过 Token Monitor 发布版本更新。你可以在 **设置 → 常规 → 高级 → Tokscale** 查看已安装的版本和随附构建信息。Tokscale 是 MIT 开源项目：https://github.com/junhoyeo/tokscale
 
 </details>
 
 ---
-
-<details>
-<summary><strong>Full Changelog:</strong> <a href="https://github.com/Javis603/token-monitor/compare/v0.107.0...v0.108.0">v0.107.0...v0.108.0</a></summary>
-
-<!-- github-generated-release-notes -->
-
-</details>
 
 <details>
 <summary>繁體中文 · 한국어 · 日本語</summary>
@@ -149,36 +152,40 @@ Tokscale 已随应用内置，并通过 Token Monitor 发布版本更新。你�
 <!-- app-update-notes:zh-TW:start -->
 ### 新增
 
-- **Codex** 帳號有回報加購點數餘額時會顯示該餘額，可在**可見用量項目**中隱藏 Credits。 （#1876）
-- 會話資料完整時，**儀表板**的工具用量明細會在工具名稱旁顯示會話數。即時流向拓撲會顯示自動執行群組的執行次數。 （#1874）
+- **系統監控**可在儀表板即時顯示 CPU、記憶體、GPU、網路與磁碟活動，以及占用最多資源的應用程式。這項實驗性功能預設關閉，可在**設定 → 一般 → 實驗性功能**開啟。 （#2118）
+- 你也可以在同一個儀表板**查看其他電腦的系統狀態**。請先更新 Hub 與各台裝置，再在要查看的電腦上開啟**分享總讀數到 Hub**。程序名稱只保留在本機。 （#2118、#2435）
+- **系統監控**的讀數也可以加到**主頁**與**側邊欄**。 （#2118）
+- **年度回顧**現在可以儲存為直式、方形或橫式影片。 （#2398）
+- **名次走勢**可重播本月或累計排行榜中最多 50 人在最近 14 天的排名變化。 （#2441、#2446）
+- Linux 的 X11 與 XWayland 工作階段現在支援**隱藏工作列圖示**。 （#2425）
 
 ### 變更
 
-- Windows 10 上啟用 Accent Blur 的**浮動主視窗**恢復使用系統預設的拖曳方式。 （#1882）
+- **即時流向**的主會話卡片只列出主對話使用的模型，上下文用量改在懸停詳情中顯示。 （#2415）
+- **macOS** 安裝視窗換上新設計。 （#2430）
 
 ### 改進
 
-- 儀表板的**即時速度**會顯示執行中的會話數，並提示是否正在等待輸出。將游標移到跨裝置執行的模型上，即可查看各裝置的速度。 （#1874）
-- 儀表板的**即時流向拓撲**卡片在重新排序時會平順移動，連線也會跟著卡片移動。 （#1879）
-- 桌面選單、彈出面板和清單採用較細的**浮動捲軸**，閒置時會淡出，為內容留出更多空間。 （#1878）
-- 本機保留大量歷史紀錄時，**用量更新**能更快處理已封存的會話。 （#1858）
+- **即時流向**會盡量顯示更多執行中的子代理與裝置，放不下時才合併。 （#2412）
+- 在**儀表板**切換即時流向、2D 與 3D 時，下方卡片會平滑移動。 （#2428）
+- 檔案監看與 **Hub** 占用的記憶體更少，大量會話歷史的載入速度也更快。 （#2251、#2374、#2377、#2378、#2379）
+- 瀏覽與重新整理**社群排行榜**時，發出的請求更少。 （#2411、#2419）
 
 ### 修復
 
-- Windows 上替換 **Codex** 會話記錄後，推理強度會正常更新。 （#1881）
-- **Antigravity** 的每週額度用盡並停用 5 小時額度時，額度頁面和側邊欄會顯示空的 5 小時額度條。 （#1888）
-- **Antigravity 2.38** 缺少歷史會話時，仍可繼續同步其他會話的用量。 （#1892）
-- Windows 上收集 **Antigravity** 用量時，輔助程序不再開啟主控台視窗。 （#1890）
-- **Devin Desktop** 的快取讀取量不會超過回報的輸入 Token。只有快取資料的桌面用量紀錄也不再覆蓋 CLI 用量。 （#1890）
+- **即時流向**中已結束的會話不再因用量延遲更新而互換位置。 （#2432）
+- 啟動時歷史紀錄尚未完整，或補上缺少的日期時，**排行榜**帳號不會再因此被誤判為需要審核。 （#2361、#2416）
+- 在 **Linux** 上，儀表板、額度歷史與引導視窗不再失去透明背景或圓角。 （#2421）
 <!-- app-update-notes:zh-TW:end -->
 
 ## 下載
 
-- **macOS Apple Silicon** — [Token-Monitor-0.108.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.108.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0-x64.dmg)
-- **Windows 安裝版** — [Token-Monitor-Setup-0.108.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-Setup-0.108.0.exe)（推薦）
-- **Windows 便攜版** — [Token-Monitor-0.108.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0.exe)（免安裝）
-- **Linux x64** — [Token-Monitor-0.108.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0.AppImage)
+> **Windows：** 本版本暫未進行程式碼簽章。應用程式內更新不受影響。新安裝時，Microsoft Defender SmartScreen 可能顯示「Windows 已保護您的電腦」，請點選**其他資訊**，再點選**仍要執行**。
+
+- **macOS Apple Silicon** — [Token-Monitor-0.117.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.117.0/Token-Monitor-0.117.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.117.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.117.0/Token-Monitor-0.117.0-x64.dmg)
+- **Windows 安裝版** — [Token-Monitor-Setup-0.117.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.117.0/Token-Monitor-Setup-0.117.0.exe)
+- **Linux x64** — [Token-Monitor-0.117.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.117.0/Token-Monitor-0.117.0.AppImage)
 
 </details>
 
@@ -192,36 +199,40 @@ Tokscale 已随应用内置，并通过 Token Monitor 发布版本更新。你�
 <!-- app-update-notes:ko:start -->
 ### 추가
 
-- **Codex** 계정에서 제공하는 충전 크레딧 잔액을 표시합니다. **표시할 사용량 항목**에서 Credits를 숨길 수 있습니다. (#1876)
-- 세션 데이터가 완전할 때 **대시보드**의 도구별 사용량 내역에서 도구 이름 옆에 세션 수가 표시됩니다. 실시간 플로우에는 자동 실행 그룹의 실행 횟수가 표시됩니다. (#1874)
+- **시스템 모니터**를 켜면 대시보드에서 CPU, 메모리, GPU, 네트워크, 디스크 활동과 리소스를 많이 쓰는 앱을 실시간으로 볼 수 있습니다. 이 실험적 기능은 기본적으로 꺼져 있으며 **설정 → 일반 → 실험적 기능**에서 켤 수 있습니다. (#2118)
+- 같은 대시보드에서 **다른 컴퓨터의 시스템 상태**도 확인할 수 있습니다. 먼저 Hub와 각 기기를 업데이트한 뒤, 확인할 컴퓨터에서 **Hub에 합계 공유**를 켜세요. 프로세스 이름은 해당 기기에만 남습니다. (#2118, #2435)
+- **시스템 모니터**의 수치를 **홈**과 **가장자리 도크**에도 추가할 수 있습니다. (#2118)
+- **연간 회고**를 세로, 정사각형, 가로 영상으로 저장할 수 있습니다. (#2398)
+- **순위 추이**에서 월간 또는 전체 기간 순위표에 오른 최대 50명의 최근 14일 순위 변화를 재생할 수 있습니다. (#2441, #2446)
+- Linux의 X11 및 XWayland 세션에서도 **작업 표시줄 아이콘 숨기기**를 사용할 수 있습니다. (#2425)
 
 ### 변경
 
-- Windows 10에서 Accent Blur를 켠 **플로팅 위젯**은 다시 Windows 기본 방식으로 이동할 수 있습니다. (#1882)
+- **실시간 흐름**의 상위 세션 카드에는 해당 대화에서 사용한 모델만 표시됩니다. 컨텍스트 사용량은 마우스 오버 정보에서 확인할 수 있습니다. (#2415)
+- **macOS** 설치 창의 디자인이 새로워졌습니다. (#2430)
 
 ### 개선
 
-- 대시보드의 **실시간 속도**에 실행 중인 세션 수와 출력 대기 상태가 표시됩니다. 여러 기기에서 실행 중인 모델에 마우스를 올리면 기기별 속도를 확인할 수 있습니다. (#1874)
-- **실시간 플로우** 카드가 재정렬될 때 부드럽게 이동하고 연결선도 함께 움직입니다. (#1879)
-- 데스크톱 메뉴, 팝오버, 목록에 얇은 **플로팅 스크롤바**를 적용했습니다. 사용하지 않을 때는 서서히 사라져 콘텐츠 공간이 넓어집니다. (#1878)
-- 로컬에 보관한 세션이 많을 때도 **사용량 갱신** 중 보관된 기록을 더 빠르게 처리합니다. (#1858)
+- **실시간 흐름**에서 실행 중인 하위 에이전트와 기기를 더 많이 표시하고, 공간이 부족할 때만 묶습니다. (#2412)
+- **대시보드**에서 실시간 흐름, 2D, 3D를 전환할 때 아래 카드가 부드럽게 움직입니다. (#2428)
+- 파일 감시와 **Hub**의 메모리 사용량이 줄고, 많은 세션 기록을 더 빠르게 불러옵니다. (#2251, #2374, #2377, #2378, #2379)
+- **커뮤니티 순위표**를 둘러보거나 새로 고칠 때 보내는 요청이 줄었습니다. (#2411, #2419)
 
 ### 수정
 
-- Windows에서 **Codex** 세션 로그가 교체된 뒤에도 추론 강도가 정상적으로 갱신됩니다. (#1881)
-- **Antigravity** 주간 한도 소진으로 5시간 한도를 쓸 수 없으면 한도 화면과 가장자리 도크에서 5시간 한도 막대가 비어 있는 상태로 표시됩니다. (#1888)
-- 이전 세션을 찾을 수 없는 경우에도 **Antigravity 2.38**의 다른 세션 사용량은 계속 동기화됩니다. (#1892)
-- Windows에서 **Antigravity** 사용량을 수집할 때 보조 프로세스가 콘솔 창을 띄우지 않습니다. (#1890)
-- 보고된 입력 토큰 수를 기준으로 **Devin Desktop**의 캐시 읽기 토큰 수를 제한합니다. 캐시 데이터만 있는 데스크톱 기록도 CLI 사용량을 덮어쓰지 않습니다. (#1890)
+- **실시간 흐름**에서 종료된 세션의 순서가 뒤늦게 반영된 사용량 때문에 바뀌지 않습니다. (#2432)
+- 시작할 때 기록이 아직 완전하지 않거나 빠진 날짜를 채웠다는 이유로 **순위표** 계정이 검토 대상으로 잘못 보류되던 문제를 수정했습니다. (#2361, #2416)
+- **Linux**에서 대시보드, 한도 기록, 설정 안내 창의 투명 배경이나 둥근 모서리가 사라지던 문제를 수정했습니다. (#2421)
 <!-- app-update-notes:ko:end -->
 
 ## 다운로드
 
-- **macOS Apple Silicon** — [Token-Monitor-0.108.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.108.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0-x64.dmg)
-- **Windows 설치 버전** — [Token-Monitor-Setup-0.108.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-Setup-0.108.0.exe) (권장)
-- **Windows 포터블 버전** — [Token-Monitor-0.108.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0.exe) (설치 필요 없음)
-- **Linux x64** — [Token-Monitor-0.108.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0.AppImage)
+> **Windows:** 이번 버전은 일시적으로 코드 서명 없이 제공됩니다. 앱 내 업데이트는 평소처럼 작동합니다. 새로 설치할 때 Microsoft Defender SmartScreen의 "Windows의 PC 보호" 화면이 나타나면 **추가 정보**를 누른 뒤 **실행**을 누르세요.
+
+- **macOS Apple Silicon** — [Token-Monitor-0.117.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.117.0/Token-Monitor-0.117.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.117.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.117.0/Token-Monitor-0.117.0-x64.dmg)
+- **Windows 설치 버전** — [Token-Monitor-Setup-0.117.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.117.0/Token-Monitor-Setup-0.117.0.exe)
+- **Linux x64** — [Token-Monitor-0.117.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.117.0/Token-Monitor-0.117.0.AppImage)
 
 </details>
 
@@ -235,37 +246,48 @@ Tokscale 已随应用内置，并通过 Token Monitor 发布版本更新。你�
 <!-- app-update-notes:ja:start -->
 ### 追加
 
-- **Codex** アカウントから取得できる追加購入クレジットの残高を表示します。**表示する使用量項目**で Credits を非表示にできます。 (#1876)
-- セッションデータがそろっている場合、**ダッシュボード**のツール別内訳でツール名の横にセッション数を表示します。ライブトポロジーでは自動実行グループの実行回数を確認できます。 (#1874)
+- **システムモニター**を使うと、CPU、メモリ、GPU、ネットワーク、ディスクの状況と、リソースを多く使っているアプリをダッシュボードでリアルタイムに確認できます。この実験的な機能は初期設定ではオフです。**設定 → 一般 → 実験的な機能**でオンにできます。 (#2118)
+- 同じダッシュボードで**ほかのコンピューターのシステム状況**も確認できます。先に Hub と各デバイスを更新してから、確認したいコンピューターで**合計を Hub に共有**をオンにしてください。プロセス名は各デバイスの外に送信されません。 (#2118, #2435)
+- **システムモニター**の数値は**ホーム**と**エッジドック**にも追加できます。 (#2118)
+- **年間の振り返り**を縦長、正方形、横長の動画として保存できるようになりました。 (#2398)
+- **順位の推移**で、月間または全期間ランキングの最大50人について、直近14日間の順位の動きを再生できます。 (#2441, #2446)
+- Linux の X11 と XWayland のセッションでも**タスクバーアイコンを非表示**を使えるようになりました。 (#2425)
 
 ### 変更
 
-- Windows 10 で Accent Blur を有効にした**フローティングウィジェット**のドラッグを、Windows 標準の動作に戻しました。 (#1882)
+- **ライブフロー**の親セッションのカードには、その会話で使ったモデルだけが表示されます。コンテキスト使用量はホバー詳細で確認できます。 (#2415)
+- **macOS** のインストール画面を新しいデザインにしました。 (#2430)
 
 ### 改善
 
-- ダッシュボードの**ライブ速度**に実行中のセッション数と出力待ちの状態を表示します。複数のデバイスで動作しているモデルにカーソルを合わせると、デバイスごとの速度を確認できます。 (#1874)
-- ダッシュボードの**ライブトポロジー**で並び順が変わると、カードが滑らかに移動し、接続線も追従します。 (#1879)
-- デスクトップ版のメニュー、ポップオーバー、一覧に細い**フローティングスクロールバー**を採用しました。操作していない間は徐々に消え、内容を表示するスペースが広がります。 (#1878)
-- ローカルに多数のセッションを保存している場合、**使用量の更新**時に保存済みの履歴をより速く処理します。 (#1858)
+- **ライブフロー**で、実行中のサブエージェントとデバイスをより多く表示し、収まらない分だけをまとめるようになりました。 (#2412)
+- **ダッシュボード**でライブフロー、2D、3D を切り替えると、下のカードが滑らかに動きます。 (#2428)
+- ファイル監視と **Hub** のメモリ使用量を減らし、大量のセッション履歴をより速く読み込めるようにしました。 (#2251, #2374, #2377, #2378, #2379)
+- **コミュニティランキング**の閲覧時と更新時のリクエストを減らしました。 (#2411, #2419)
 
 ### 修正
 
-- Windows で **Codex** のセッションログが置き換わった後も、推論強度が正しく更新されます。 (#1881)
-- **Antigravity** の週次上限に達して 5 時間枠が使えない場合、上限画面とエッジドックで 5 時間枠のバーを空の状態で表示します。 (#1888)
-- **Antigravity 2.38** で過去のセッションが見つからない場合も、ほかのセッションの使用量を引き続き同期します。 (#1892)
-- Windows で **Antigravity** の使用量を収集する際に、補助プロセスのコンソールウィンドウが開かなくなりました。 (#1890)
-- **Devin Desktop** のキャッシュ読み取りトークン数が、報告された入力トークン数を超えなくなりました。キャッシュ情報だけのデスクトップ記録で CLI の使用量が上書きされる問題も修正しました。 (#1890)
+- **ライブフロー**で、使用量が遅れて反映されたときに終了済みセッションの並び順が入れ替わる問題を修正しました。 (#2432)
+- 起動時に履歴が揃っていない場合や、欠けていた日付を補った場合に、**ランキング**のアカウントが誤って審査待ちになる問題を修正しました。 (#2361, #2416)
+- **Linux** で、ダッシュボード、上限の履歴、初期設定の各ウィンドウの透明な背景や角丸が失われる問題を修正しました。 (#2421)
 <!-- app-update-notes:ja:end -->
 
 ## ダウンロード
 
-- **macOS Apple Silicon** — [Token-Monitor-0.108.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0-arm64.dmg)
-- **macOS Intel** — [Token-Monitor-0.108.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0-x64.dmg)
-- **Windows インストーラー** — [Token-Monitor-Setup-0.108.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-Setup-0.108.0.exe)（推奨）
-- **Windows ポータブル版** — [Token-Monitor-0.108.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0.exe)（インストール不要）
-- **Linux x64** — [Token-Monitor-0.108.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.108.0/Token-Monitor-0.108.0.AppImage)
+> **Windows:** このリリースは一時的にコード署名なしで提供しています。アプリ内アップデートは通常どおり利用できます。新規インストール時に Microsoft Defender SmartScreen の「Windows によって PC が保護されました」が表示された場合は、**詳細情報**を選び、**実行**を選んでください。
+
+- **macOS Apple Silicon** — [Token-Monitor-0.117.0-arm64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.117.0/Token-Monitor-0.117.0-arm64.dmg)
+- **macOS Intel** — [Token-Monitor-0.117.0-x64.dmg](https://github.com/Javis603/token-monitor/releases/download/v0.117.0/Token-Monitor-0.117.0-x64.dmg)
+- **Windows インストーラー** — [Token-Monitor-Setup-0.117.0.exe](https://github.com/Javis603/token-monitor/releases/download/v0.117.0/Token-Monitor-Setup-0.117.0.exe)
+- **Linux x64** — [Token-Monitor-0.117.0.AppImage](https://github.com/Javis603/token-monitor/releases/download/v0.117.0/Token-Monitor-0.117.0.AppImage)
 
 </details>
+
+</details>
+
+<details>
+<summary><strong>Full Changelog:</strong> <a href="https://github.com/Javis603/token-monitor/compare/v0.116.0...v0.117.0">v0.116.0...v0.117.0</a></summary>
+
+<!-- github-generated-release-notes -->
 
 </details>
